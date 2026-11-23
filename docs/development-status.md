@@ -1,0 +1,18 @@
+# Development status — 2026-11-23
+
+## Working in the local MVP
+- Responsive React/TypeScript command centre and navigation.
+- Demo sensor readings persisted in browser local storage.
+- Simulated refresh flow and qualitative RootTrace case generation.
+- Investigation evidence, hypothesis confidence label, inspection request, competing causes and timeline.
+- Qualitative consequence chain and FutureSight alternatives.
+- DecisionPassport record, approval/rejection state and 2D greenhouse map.
+
+## Not implemented / not connected
+- Backend/API/database, authentication and tenant isolation.
+- Real-time devices, weather, external datasets, image analysis and AI provider.
+- Validated agronomic models or crop-specific thresholds.
+- Physical equipment control, finance/order integration, verified suppliers and billing.
+- Automated tests and CI.
+
+All demo records are illustrative. The app must not be used to make crop treatment, safety or investment decisions.
