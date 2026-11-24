@@ -11,7 +11,7 @@ from backend.app import create_app
 
 
 @asynccontextmanager
-async def test_client(database):
+async def api_client(database):
     app = create_app(database)
     async with app.router.lifespan_context(app):
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
@@ -21,7 +21,7 @@ async def test_client(database):
 class IdentityTests(unittest.IsolatedAsyncioTestCase):
     async def test_passports_are_tenant_scoped_and_events_are_append_only(self):
         with tempfile.TemporaryDirectory() as directory:
-            async with test_client(Path(directory) / "identity.db") as client:
+            async with api_client(Path(directory) / "identity.db") as client:
                 async def register(email, organisation):
                     response = await client.post("/api/register", json={
                         "email": email, "password": "a strong passphrase 123", "organisation": organisation,
@@ -142,7 +142,7 @@ class IdentityTests(unittest.IsolatedAsyncioTestCase):
                     INSERT INTO passport_events VALUES ('event-1', 'org-1', 'DP-1', 'created', '{}',
                         'account-1', '2026-11-24T08:00:00+00:00');
                 """)
-            async with test_client(database) as client:
+            async with api_client(database) as client:
                 login = await client.post("/api/login", json={
                     "email": "owner@example.org", "password": "a strong passphrase 123",
                 })
@@ -158,7 +158,7 @@ class IdentityTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_readings_and_investigations_are_validated_and_tenant_scoped(self):
         with tempfile.TemporaryDirectory() as directory:
-            async with test_client(Path(directory) / "identity.db") as client:
+            async with api_client(Path(directory) / "identity.db") as client:
                 async def register(email, name):
                     response = await client.post("/api/register", json={
                         "email": email, "password": "a strong passphrase 123", "organisation": name,
@@ -224,7 +224,7 @@ class IdentityTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_device_registry_is_tenant_scoped_and_never_connects_on_registration(self):
         with tempfile.TemporaryDirectory() as directory:
-            async with test_client(Path(directory) / "devices.db") as client:
+            async with api_client(Path(directory) / "devices.db") as client:
                 async def register(email, name):
                     response = await client.post("/api/register", json={
                         "email": email, "password": "a strong passphrase 123", "organisation": name,
@@ -254,7 +254,7 @@ class IdentityTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_crop_profile_provenance_is_tenant_scoped_and_unreviewed(self):
         with tempfile.TemporaryDirectory() as directory:
-            async with test_client(Path(directory) / "profiles.db") as client:
+            async with api_client(Path(directory) / "profiles.db") as client:
                 async def register(email, name):
                     response = await client.post("/api/register", json={
                         "email": email, "password": "a strong passphrase 123", "organisation": name,
@@ -303,7 +303,7 @@ class IdentityTests(unittest.IsolatedAsyncioTestCase):
                        b'"time_standard":"UTC"},"geometry":{"coordinates":[28.04,-26.2,1500]}}')
 
         with tempfile.TemporaryDirectory() as directory:
-            async with test_client(Path(directory) / "weather.db") as client:
+            async with api_client(Path(directory) / "weather.db") as client:
                 async def register(email, name):
                     response = await client.post("/api/register", json={
                         "email": email, "password": "a strong passphrase 123", "organisation": name,
@@ -334,7 +334,7 @@ class IdentityTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_api_cors_allows_configured_local_frontend_origin(self):
         with tempfile.TemporaryDirectory() as directory:
-            async with test_client(Path(directory) / "cors.db") as client:
+            async with api_client(Path(directory) / "cors.db") as client:
                 response = await client.options("/api/organisations", headers={
                     "Origin": "http://localhost:5173",
                     "Access-Control-Request-Method": "GET",
@@ -348,7 +348,7 @@ class IdentityTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as directory:
             database = Path(directory) / "identity.db"
             credentials = {"email": "owner@example.org", "password": "example passphrase one"}
-            async with test_client(database) as client:
+            async with api_client(database) as client:
                 self.assertEqual((await client.get("/api/organisations")).status_code, 401)
                 invalid = await client.post("/api/login", json={**credentials, "password": "too-short"})
                 self.assertEqual(invalid.status_code, 422)
@@ -378,7 +378,7 @@ class IdentityTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((await client.post("/api/logout", headers=owner)).status_code, 204)
                 self.assertEqual((await client.get(path, headers=owner)).status_code, 401)
 
-            async with test_client(database) as client:
+            async with api_client(database) as client:
                 login = await client.post("/api/login", json=credentials)
                 self.assertEqual(login.status_code, 200)
                 self.assertEqual(login.headers["Cache-Control"], "no-store")

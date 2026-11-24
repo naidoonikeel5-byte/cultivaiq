@@ -18,7 +18,7 @@
 ## Not implemented / not connected
 - Farm and greenhouse management records beyond the current organisation, simulated readings and RootTrace snapshots; production database deployment.
 - Real-time hardware ingestion, Open-Meteo forecasts, external plant datasets, image analysis and AI provider.
-- External agricultural knowledge sources, qualified review, active crop-specific thresholds and image analysis.
+- External agricultural knowledge ingestion, qualified review workflow, active crop-specific thresholds and image analysis. Candidate ARC, FAO and Wageningen references have been reviewed for relevance, but no material is cleared for commercial ingestion; see `docs/agricultural-knowledge.md`.
 - Physical equipment control, finance/order integration, verified suppliers and billing.
 - Browser workflow automation and CI.
 - Real incident observation, scenario-specific agronomic consequence models and verified business exposure. Scenario runner stores hypothetical RootTrace cases; Command Centre fixtures remain illustrative.
