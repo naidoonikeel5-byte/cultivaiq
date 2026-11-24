@@ -113,7 +113,31 @@ export type DeviceRecord = {
   actor_id: string;
 };
 
+export type CropProfileRecord = {
+  id: string;
+  crop: 'tomato';
+  variety: string;
+  growth_stage: string;
+  growing_environment: string;
+  thresholds: Record<string, number | null>;
+  sources: Array<{title:string;publisher:string;url:string;publication_date:string;licence:string;retrieved_at:string}>;
+  status: 'draft' | 'review_requested';
+  reviewer: string;
+  created_at: string;
+  actor_id: string;
+};
+
 export const cultivaApi = {
+  async listCropProfiles(token: string, organisationId: string): Promise<CropProfileRecord[]> {
+    return request<CropProfileRecord[]>(`/api/organisations/${encodeURIComponent(organisationId)}/crop-profiles`, token);
+  },
+
+  async createCropProfile(token: string, organisationId: string, profile: Omit<CropProfileRecord, 'id'|'created_at'|'actor_id'>): Promise<CropProfileRecord> {
+    return request<CropProfileRecord>(`/api/organisations/${encodeURIComponent(organisationId)}/crop-profiles`, token, {
+      method: 'POST', body: JSON.stringify(profile),
+    });
+  },
+
   async listDevices(token: string, organisationId: string): Promise<DeviceRecord[]> {
     return request<DeviceRecord[]>(`/api/organisations/${encodeURIComponent(organisationId)}/devices`, token);
   },

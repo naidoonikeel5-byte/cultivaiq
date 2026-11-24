@@ -153,7 +153,7 @@ class IdentityTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(db.execute(
                         "SELECT idempotency_key FROM passport_events WHERE id = 'event-1'"
                     ).fetchone()[0], "event-1")
-                    self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 3)
+                    self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 4)
 
     async def test_readings_and_investigations_are_validated_and_tenant_scoped(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -250,6 +250,45 @@ class IdentityTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(duplicate.status_code, 409)
                 unsupported = await client.post(path, headers=owner, json={**payload, "protocol": "bluetooth"})
                 self.assertEqual(unsupported.status_code, 422)
+
+    async def test_crop_profile_provenance_is_tenant_scoped_and_unreviewed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            async with test_client(Path(directory) / "profiles.db") as client:
+                async def register(email, name):
+                    response = await client.post("/api/register", json={
+                        "email": email, "password": "a strong passphrase 123", "organisation": name,
+                    })
+                    headers = {"Authorization": f"Bearer {response.json()['access_token']}"}
+                    organisation_id = (await client.get("/api/organisations", headers=headers)).json()[0]["id"]
+                    return headers, organisation_id
+
+                owner, organisation_id = await register("profiles@example.org", "Tomato Farm")
+                other, other_org = await register("other-profiles@example.org", "Other Farm")
+                path = f"/api/organisations/{organisation_id}/crop-profiles"
+                payload = {
+                    "crop": "tomato", "variety": "Demo variety", "growth_stage": "Flowering",
+                    "growing_environment": "Hydroponic greenhouse",
+                    "thresholds": {"temperature_min_c": 18, "temperature_max_c": 28},
+                    "sources": [{"title": "Reviewed grower reference", "publisher": "Farm agronomist",
+                        "url": "https://example.org/guidance", "publication_date": "2026-01",
+                        "licence": "Internal review", "retrieved_at": "2026-11-24T09:00:00Z"}],
+                    "status": "draft", "reviewer": "Agronomist review pending",
+                }
+                created = await client.post(path, headers=owner, json=payload)
+                self.assertEqual(created.status_code, 201, created.text)
+                self.assertEqual(created.json()["status"], "draft")
+                self.assertEqual(created.json()["sources"][0]["publisher"], "Farm agronomist")
+                self.assertEqual((await client.get(path, headers=owner)).json()[0]["id"], created.json()["id"])
+                self.assertEqual((await client.get(path, headers=other)).status_code, 404)
+                self.assertEqual((await client.get(f"/api/organisations/{other_org}/crop-profiles", headers=owner)).status_code, 404)
+                invalid_range = await client.post(path, headers=owner, json={
+                    **payload, "thresholds": {"temperature_min_c": 30, "temperature_max_c": 20},
+                })
+                self.assertEqual(invalid_range.status_code, 422)
+                invalid_source = await client.post(path, headers=owner, json={
+                    **payload, "sources": [{**payload["sources"][0], "url": "javascript:alert(1)"}],
+                })
+                self.assertEqual(invalid_source.status_code, 422)
 
     async def test_registration_sessions_and_organisation_isolation(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -7,7 +7,7 @@ import sqlite3
 import json
 import time
 from contextlib import asynccontextmanager, closing, contextmanager
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Annotated
 from uuid import uuid4
@@ -16,7 +16,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel, EmailStr, Field, SecretStr, StringConstraints, field_validator
+from pydantic import BaseModel, EmailStr, Field, SecretStr, StringConstraints, field_validator, model_validator
 
 INSPECTION_ACTIONS = {
     "Inspect substrate and verify probe reading", "Check vent position and inspect leaves",
@@ -125,6 +125,22 @@ CREATE TABLE IF NOT EXISTS devices (
     UNIQUE (organisation_id, external_id)
 );
 CREATE INDEX IF NOT EXISTS devices_tenant_zone ON devices(organisation_id, zone, id);
+CREATE TABLE IF NOT EXISTS crop_profiles (
+    id TEXT PRIMARY KEY,
+    organisation_id TEXT NOT NULL REFERENCES organisations(id),
+    crop TEXT NOT NULL CHECK (crop = 'tomato'),
+    variety TEXT NOT NULL,
+    growth_stage TEXT NOT NULL,
+    growing_environment TEXT NOT NULL,
+    thresholds TEXT NOT NULL,
+    sources TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('draft', 'review_requested')),
+    reviewer TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    actor_id TEXT NOT NULL REFERENCES accounts(id)
+);
+CREATE INDEX IF NOT EXISTS crop_profiles_tenant_created
+    ON crop_profiles(organisation_id, created_at DESC, id);
 """
 
 
@@ -272,6 +288,70 @@ class DeviceRecord(DeviceCreate):
     actor_id: str
 
 
+class CropThresholds(BaseModel):
+    model_config = {"extra": "forbid"}
+    temperature_min_c: float | None = Field(default=None, ge=-10, le=60)
+    temperature_max_c: float | None = Field(default=None, ge=-10, le=60)
+    humidity_min_pct: float | None = Field(default=None, ge=0, le=100)
+    humidity_max_pct: float | None = Field(default=None, ge=0, le=100)
+    substrate_moisture_min_pct: float | None = Field(default=None, ge=0, le=100)
+    substrate_moisture_max_pct: float | None = Field(default=None, ge=0, le=100)
+    ec_min_ms_cm: float | None = Field(default=None, ge=0, le=20)
+    ec_max_ms_cm: float | None = Field(default=None, ge=0, le=20)
+
+
+class CropSource(BaseModel):
+    model_config = {"extra": "forbid"}
+    title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=200)]
+    publisher: Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=150)]
+    url: Annotated[str, StringConstraints(strip_whitespace=True, min_length=8, max_length=500)]
+    publication_date: str = Field(max_length=40)
+    licence: Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=120)]
+    retrieved_at: str
+
+    @field_validator("url")
+    @classmethod
+    def valid_source_url(cls, value: str) -> str:
+        if not value.startswith(("https://", "http://")):
+            raise ValueError("Source URL must use HTTP or HTTPS")
+        return value
+
+    @field_validator("retrieved_at")
+    @classmethod
+    def valid_retrieval_time(cls, value: str) -> str:
+        return valid_timestamp(value)
+
+
+class CropProfileCreate(BaseModel):
+    model_config = {"extra": "forbid"}
+    crop: str = Field(default="tomato", pattern=r"^tomato$")
+    variety: Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=120)]
+    growth_stage: Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=120)]
+    growing_environment: Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=200)]
+    thresholds: CropThresholds
+    sources: list[CropSource] = Field(min_length=1, max_length=10)
+    status: str = Field(default="draft", pattern=r"^(draft|review_requested)$")
+    reviewer: Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=120)]
+
+    @model_validator(mode="after")
+    def ordered_ranges(self):
+        for low, high in (
+            (self.thresholds.temperature_min_c, self.thresholds.temperature_max_c),
+            (self.thresholds.humidity_min_pct, self.thresholds.humidity_max_pct),
+            (self.thresholds.substrate_moisture_min_pct, self.thresholds.substrate_moisture_max_pct),
+            (self.thresholds.ec_min_ms_cm, self.thresholds.ec_max_ms_cm),
+        ):
+            if low is not None and high is not None and low > high:
+                raise ValueError("Threshold minimum must not exceed its maximum")
+        return self
+
+
+class CropProfileRecord(CropProfileCreate):
+    id: str
+    created_at: str
+    actor_id: str
+
+
 def password_hash(password: SecretStr, salt: bytes) -> bytes:
     return hashlib.scrypt(
         password.get_secret_value().encode(), salt=salt, n=2**17, r=8, p=1,
@@ -296,7 +376,7 @@ def valid_timestamp(value: str) -> str:
 def migrate_database(db: sqlite3.Connection) -> None:
     """Apply additive local SQLite migrations."""
     version = db.execute("PRAGMA user_version").fetchone()[0]
-    if version > 3:
+    if version > 4:
         raise RuntimeError(f"Database schema version {version} is newer than this application")
     columns = {row["name"] for row in db.execute("PRAGMA table_info(passport_events)")}
     if "idempotency_key" not in columns:
@@ -308,7 +388,7 @@ def migrate_database(db: sqlite3.Connection) -> None:
             """CREATE UNIQUE INDEX IF NOT EXISTS passport_events_idempotency
                ON passport_events(organisation_id, passport_id, idempotency_key)"""
         )
-    db.execute("PRAGMA user_version = 3")
+    db.execute("PRAGMA user_version = 4")
 
 
 def create_app(database: Path) -> FastAPI:
@@ -424,6 +504,48 @@ def create_app(database: Path) -> FastAPI:
             raise HTTPException(404, "Organisation not found")
         return row
 
+    @app.get("/api/organisations/{organisation_id}/crop-profiles", response_model=list[CropProfileRecord])
+    def list_crop_profiles(organisation_id: str, session: Annotated[sqlite3.Row, Depends(current_session)]):
+        with connect() as db:
+            membership(db, session["account_id"], organisation_id)
+            rows = db.execute(
+                """SELECT id, crop, variety, growth_stage, growing_environment, thresholds, sources,
+                          status, reviewer, created_at, actor_id
+                   FROM crop_profiles WHERE organisation_id = ? ORDER BY created_at DESC, id""",
+                (organisation_id,),
+            ).fetchall()
+        return [{**dict(row), "thresholds": json.loads(row["thresholds"]), "sources": json.loads(row["sources"])} for row in rows]
+
+    @app.post("/api/organisations/{organisation_id}/crop-profiles", response_model=CropProfileRecord, status_code=201)
+    def create_crop_profile(
+        organisation_id: str,
+        payload: CropProfileCreate,
+        session: Annotated[sqlite3.Row, Depends(current_session)],
+    ):
+        record = {
+            "id": str(uuid4()), "organisation_id": organisation_id,
+            **payload.model_dump(mode="json"),
+            "thresholds": json.dumps(payload.thresholds.model_dump(), separators=(",", ":")),
+            "sources": json.dumps([source.model_dump() for source in payload.sources], separators=(",", ":")),
+            "created_at": datetime.now(timezone.utc).isoformat(),
+            "actor_id": session["account_id"],
+        }
+        with connect() as db:
+            membership(db, session["account_id"], organisation_id)
+            db.execute(
+                """INSERT INTO crop_profiles
+                   (id, organisation_id, crop, variety, growth_stage, growing_environment,
+                    thresholds, sources, status, reviewer, created_at, actor_id)
+                   VALUES (:id, :organisation_id, :crop, :variety, :growth_stage, :growing_environment,
+                           :thresholds, :sources, :status, :reviewer, :created_at, :actor_id)""",
+                record,
+            )
+        return {
+            **{key: value for key, value in record.items() if key != "organisation_id"},
+            "thresholds": payload.thresholds.model_dump(),
+            "sources": [source.model_dump() for source in payload.sources],
+        }
+
     @app.get("/api/organisations/{organisation_id}/devices", response_model=list[DeviceRecord])
     def list_devices(organisation_id: str, session: Annotated[sqlite3.Row, Depends(current_session)]):
         with connect() as db:
@@ -446,7 +568,7 @@ def create_app(database: Path) -> FastAPI:
             record = {
                 "id": str(uuid4()), "organisation_id": organisation_id, **payload.model_dump(),
                 "status": "simulated" if payload.protocol == "simulated" else "setup_required",
-                "created_at": datetime.now().astimezone().isoformat(), "actor_id": session["account_id"],
+                "created_at": datetime.now(timezone.utc).isoformat(), "actor_id": session["account_id"],
             }
             try:
                 db.execute(

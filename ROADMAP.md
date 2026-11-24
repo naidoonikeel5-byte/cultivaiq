@@ -16,7 +16,7 @@
 Phase 1 is still in development until browser workflows and a production deployment are verified. The current API uses local SQLite and the UI keeps simulated data clearly labelled.
 
 ## Phase 2 — Agricultural intelligence
-Begin with source-backed tomato variety and growth-stage profiles, reviewed greenhouse thresholds and deterministic sensor anomaly rules. The Live Sensor page now calculates timestamp freshness (15-minute window) and flags suspect, missing, invalid and future timestamps; it does not yet diagnose crop conditions. Evaluate authoritative weather and crop knowledge sources only after verifying licensing, suitability and commercial use. Add image analysis only with clear limitations and suitable evaluation data.
+FarmDNA can now store source-cited tomato variety/stage/environment profiles with optional threshold drafts, all tenant scoped. The drafts are not independently verified and cannot trigger rules. The Live Sensor page calculates timestamp freshness (15-minute window) and flags suspect, missing, invalid and future timestamps; this does not diagnose crop conditions. Next: verify authoritative agricultural sources and licences, then build a qualified review and rule activation workflow before applying any crop thresholds. Weather and image integrations remain pending source and suitability review.
 
 ## Phase 3 — Hardware integration
 Add device gateway, MQTT/HTTPS adapters, calibration workflows, offline buffering and hardware-in-the-loop safety review. Start with read-only devices.
