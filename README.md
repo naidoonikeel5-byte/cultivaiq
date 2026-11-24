@@ -22,21 +22,26 @@ A locally runnable React + TypeScript MVP UI with:
 - RootTrace investigation review with evidence, uncertainty, competing causes, inspection request and incident timeline.
 - ChainReaction qualitative consequence chain that avoids unsupported yield and revenue estimates.
 - FutureSight scenario comparison with explicit assumptions and limitations.
-- DecisionPassport creation and farmer approval/rejection tracking.
+- DecisionPassport records evidence and FarmGuardian checks, demo approval or rejection, inspection notes and an evidence-backed follow-up assessment.
+- Farm Memory searches recorded assessments. RootTrace displays the linked decision events.
 - Simulated live sensors and an interactive 2D greenhouse zone map.
-- FarmDNA, FarmShield, FarmFinance and Farm Memory MVP foundations, explicitly labelled as in development.
+- FarmDNA, FarmShield and FarmFinance MVP foundations, explicitly labelled as in development.
 - Browser-local persistence for demo records. No server, authentication, multi-tenant isolation, physical device control or external AI/weather integration is connected yet.
 
 ## Run locally
 
-Requirements: Node.js 20+ and npm.
+Requirements: Node.js 24 and npm.
 
 ```bash
-npm install
+npm ci
 npm run dev
 ```
 
 Open the local URL printed by Vite. Use `npm run build` for a production bundle and `npm run preview` to serve it locally.
+
+Use `npm test` for the engine and decision workflow tests.
+
+The existing private [CultivaIQ preview](https://cultivaiq-demo.naidoonikeel5.chatgpt.site) is the visual reference. The intended canonical repository is the private `naidoonikeel5-byte/cultivaiq` GitHub repository.
 
 ## Technology
 

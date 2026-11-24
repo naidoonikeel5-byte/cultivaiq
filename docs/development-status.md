@@ -1,4 +1,4 @@
-# Development status — 2026-11-23
+# Development status — 2026-11-24
 
 ## Working in the local MVP
 - Responsive React/TypeScript command centre and navigation.
@@ -6,13 +6,17 @@
 - Simulated refresh flow and qualitative RootTrace case generation.
 - Investigation evidence, hypothesis confidence label, inspection request, competing causes and timeline.
 - Qualitative consequence chain and FutureSight alternatives.
-- DecisionPassport record, approval/rejection state and 2D greenhouse map.
+- DecisionPassport records approvals, rejections, completed simulated inspections and follow-up assessments. New passports snapshot their RootTrace evidence and appear on the linked incident timeline.
+- Searchable Farm Memory stores successful, unsuccessful and inconclusive demo assessments in the browser. Existing passports remain readable and eligible for follow-up.
+- Interactive 2D greenhouse map.
+- Vitest coverage for the demo rules and decision transition guards.
 
 ## Not implemented / not connected
 - Backend/API/database, authentication and tenant isolation.
 - Real-time devices, weather, external datasets, image analysis and AI provider.
 - Validated agronomic models or crop-specific thresholds.
 - Physical equipment control, finance/order integration, verified suppliers and billing.
-- Automated tests and CI.
+- Browser workflow automation and CI.
+- Scenario-specific simulations, verified business exposure and server-side audit records. Some existing demo displays use illustrative fixtures.
 
 All demo records are illustrative. The app must not be used to make crop treatment, safety or investment decisions.

@@ -1,6 +1,13 @@
+import type { Approval, Inspection, Outcome } from './decision';
+
 export type Reading = { zone: string; temp: number; humidity: number; moisture: number; ec: number; status: 'Stable'|'Watch'|'Critical' };
 export type CaseItem = { id: string; title: string; zone: string; severity: 'High'|'Medium'; status: string; evidence: string[]; hypothesis: string; confidence: number };
-export type Decision = { id: string; caseTitle: string; action: string; status: 'Pending approval'|'Approved'|'Rejected'; costZar: number; createdAt: string };
+export type Decision = { id: string; caseTitle: string; action: string; status: 'Pending approval'|'Approved'|'Rejected'; costZar: number; createdAt: string;
+  context?: { caseId: string; zone: string; evidence: string[]; hypothesis: string; ruleset: string };
+  approval?: Approval;
+  inspection?: Inspection;
+  outcome?: Outcome;
+};
 
 export const initialReadings: Reading[] = [
   { zone:'GH-01 · North', temp:31.8, humidity:76, moisture:34, ec:2.4, status:'Critical' },
@@ -20,8 +27,8 @@ export const demoDecisions: Decision[] = [
 export function assessReadings(readings: Reading[]): CaseItem[] {
   const results: CaseItem[] = [];
   for (const r of readings) {
-    if (r.temp >= 30 && r.moisture < 40) results.push({ id:`RT-${Math.floor(2100+Math.random()*800)}`, title:'Elevated heat and low moisture', zone:r.zone, severity:'High', status:'Evidence review', evidence:[`Temperature ${r.temp.toFixed(1)}°C (simulated sensor)`,`Substrate moisture ${r.moisture}% (simulated sensor)`], hypothesis:'Combined heat and moisture readings indicate possible crop stress. Confirm readings and inspect plants before intervention.', confidence:Math.min(90, Math.round(50 + (r.temp-30)*5 + (40-r.moisture)*1.2)) });
-    else if (r.humidity >= 82) results.push({ id:`RT-${Math.floor(2100+Math.random()*800)}`, title:'Humidity above configured watch level', zone:r.zone, severity:'Medium', status:'Evidence review', evidence:[`Relative humidity ${r.humidity}% (simulated sensor)`], hypothesis:'High humidity can increase crop risk, but this reading alone cannot establish disease. Inspect ventilation and leaves.', confidence:58 });
+    if (r.temp >= 30 && r.moisture < 40) results.push({ id:`RT-${crypto.randomUUID()}`, title:'Elevated heat and low moisture', zone:r.zone, severity:'High', status:'Evidence review', evidence:[`Temperature ${r.temp.toFixed(1)}°C (simulated sensor)`,`Substrate moisture ${r.moisture}% (simulated sensor)`], hypothesis:'Combined heat and moisture readings indicate possible crop stress. Confirm readings and inspect plants before intervention.', confidence:Math.min(90, Math.round(50 + (r.temp-30)*5 + (40-r.moisture)*1.2)) });
+    else if (r.humidity >= 82) results.push({ id:`RT-${crypto.randomUUID()}`, title:'Humidity above configured watch level', zone:r.zone, severity:'Medium', status:'Evidence review', evidence:[`Relative humidity ${r.humidity}% (simulated sensor)`], hypothesis:'High humidity can increase crop risk, but this reading alone cannot establish disease. Inspect ventilation and leaves.', confidence:58 });
   }
   return results;
 }

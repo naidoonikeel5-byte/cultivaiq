@@ -4,6 +4,20 @@
 
 The current demonstration is a browser-only React application. Demo readings and records are persisted in local storage for convenience and are not a production datastore. The simulation does not control physical equipment or claim agronomic validation.
 
+## Simulated decision lifecycle
+
+```mermaid
+flowchart LR
+  Case[RootTrace case] --> Pending[Pending approval]
+  Pending --> Rejected[Rejected]
+  Pending --> Approved[Approved inspection]
+  Approved --> Recorded[Recorded inspection]
+  Recorded --> Assessment[Follow-up assessment]
+  Assessment --> Memory[Farm Memory]
+```
+
+New DecisionPassports store a copy of the case evidence, zone, hypothesis and inspection ruleset. The decision itself holds each dated transition, so the timeline and Farm Memory read the same browser-local record. The inspection allowlist is enforced when creating and approving a simulated task. Legacy browser records retain their existing fields and can accept follow-up for allowed inspections. Browser storage provides no authenticated actor identity or tamper-resistant audit trail.
+
 ## Target modular architecture
 
 ```mermaid
