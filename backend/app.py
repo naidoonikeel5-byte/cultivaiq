@@ -44,10 +44,29 @@ CREATE TABLE IF NOT EXISTS accounts (
 CREATE TABLE IF NOT EXISTS memberships (
     organisation_id TEXT NOT NULL REFERENCES organisations(id),
     account_id TEXT NOT NULL REFERENCES accounts(id),
-    role TEXT NOT NULL CHECK (role IN ('owner')),
+    role TEXT NOT NULL CHECK (role IN ('owner', 'manager', 'agronomist', 'member')),
     PRIMARY KEY (organisation_id, account_id)
 );
 CREATE INDEX IF NOT EXISTS memberships_account ON memberships(account_id);
+CREATE TABLE IF NOT EXISTS membership_role_events (
+    id TEXT PRIMARY KEY,
+    organisation_id TEXT NOT NULL REFERENCES organisations(id),
+    account_id TEXT NOT NULL REFERENCES accounts(id),
+    actor_account_id TEXT NOT NULL REFERENCES accounts(id),
+    previous_role TEXT NOT NULL CHECK (previous_role IN ('owner', 'manager', 'agronomist', 'member')),
+    new_role TEXT NOT NULL CHECK (new_role IN ('owner', 'manager', 'agronomist', 'member')),
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS membership_role_events_tenant_time
+    ON membership_role_events(organisation_id, created_at, id);
+CREATE TRIGGER IF NOT EXISTS membership_role_events_no_update
+BEFORE UPDATE ON membership_role_events BEGIN
+    SELECT RAISE(ABORT, 'membership role events are append-only');
+END;
+CREATE TRIGGER IF NOT EXISTS membership_role_events_no_delete
+BEFORE DELETE ON membership_role_events BEGIN
+    SELECT RAISE(ABORT, 'membership role events are append-only');
+END;
 CREATE TABLE IF NOT EXISTS sessions (
     digest TEXT PRIMARY KEY,
     account_id TEXT NOT NULL REFERENCES accounts(id),
@@ -212,6 +231,23 @@ class Organisation(BaseModel):
     id: str
     name: str
     role: str
+
+
+class OrganisationMember(BaseModel):
+    account_id: str
+    email: EmailStr
+    role: str
+
+
+class OrganisationMemberCreate(BaseModel):
+    model_config = {"extra": "forbid"}
+    email: EmailStr
+    role: str = Field(pattern=r"^(manager|agronomist|member)$")
+
+
+class OrganisationMemberRoleUpdate(BaseModel):
+    model_config = {"extra": "forbid"}
+    role: str = Field(pattern=r"^(owner|manager|agronomist|member)$")
 
 
 class PassportCreate(BaseModel):
@@ -548,7 +584,7 @@ def valid_timestamp(value: str) -> str:
 def migrate_database(db: sqlite3.Connection) -> None:
     """Apply additive local SQLite migrations."""
     version = db.execute("PRAGMA user_version").fetchone()[0]
-    if version > 7:
+    if version > 9:
         raise RuntimeError(f"Database schema version {version} is newer than this application")
     columns = {row["name"] for row in db.execute("PRAGMA table_info(passport_events)")}
     if "idempotency_key" not in columns:
@@ -567,7 +603,23 @@ def migrate_database(db: sqlite3.Connection) -> None:
         db.execute("ALTER TABLE crop_profile_reviews ADD COLUMN qualification_claim TEXT NOT NULL DEFAULT ''")
     if "qualification_evidence_reference" not in review_columns:
         db.execute("ALTER TABLE crop_profile_reviews ADD COLUMN qualification_evidence_reference TEXT NOT NULL DEFAULT ''")
-    db.execute("PRAGMA user_version = 7")
+    membership_sql = db.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'memberships'"
+    ).fetchone()["sql"]
+    if "'manager'" not in membership_sql:
+        db.execute("DROP INDEX IF EXISTS memberships_account")
+        db.execute("ALTER TABLE memberships RENAME TO memberships_legacy")
+        db.execute(
+            """CREATE TABLE memberships (
+               organisation_id TEXT NOT NULL REFERENCES organisations(id),
+               account_id TEXT NOT NULL REFERENCES accounts(id),
+               role TEXT NOT NULL CHECK (role IN ('owner', 'manager', 'agronomist', 'member')),
+               PRIMARY KEY (organisation_id, account_id))"""
+        )
+        db.execute("INSERT INTO memberships SELECT organisation_id, account_id, role FROM memberships_legacy")
+        db.execute("DROP TABLE memberships_legacy")
+        db.execute("CREATE INDEX memberships_account ON memberships(account_id)")
+    db.execute("PRAGMA user_version = 9")
 
 
 def create_app(database: Path) -> FastAPI:
@@ -694,10 +746,99 @@ def create_app(database: Path) -> FastAPI:
             raise HTTPException(404, "Organisation not found")
         return row
 
+    def require_role(
+        db: sqlite3.Connection,
+        account_id: str,
+        organisation_id: str,
+        allowed: set[str],
+    ):
+        row = membership(db, account_id, organisation_id)
+        if row["role"] not in allowed:
+            raise HTTPException(403, "Your organisation role does not allow this action")
+        return row
+
+    @app.get("/api/organisations/{organisation_id}/members", response_model=list[OrganisationMember])
+    def list_organisation_members(
+        organisation_id: str,
+        session: Annotated[sqlite3.Row, Depends(current_session)],
+    ):
+        with connect() as db:
+            membership(db, session["account_id"], organisation_id)
+            rows = db.execute(
+                """SELECT m.account_id, a.email, m.role FROM memberships m
+                   JOIN accounts a ON a.id = m.account_id
+                   WHERE m.organisation_id = ? ORDER BY CASE m.role WHEN 'owner' THEN 0 ELSE 1 END, a.email""",
+                (organisation_id,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    @app.post("/api/organisations/{organisation_id}/members", response_model=OrganisationMember, status_code=201)
+    def add_organisation_member(
+        organisation_id: str,
+        payload: OrganisationMemberCreate,
+        session: Annotated[sqlite3.Row, Depends(current_session)],
+    ):
+        with connect() as db:
+            require_role(db, session["account_id"], organisation_id, {"owner"})
+            account = db.execute("SELECT id, email FROM accounts WHERE email = ?", (payload.email.casefold(),)).fetchone()
+            if account is None:
+                raise HTTPException(404, "Create the CultivaIQ account before adding it to the organisation")
+            try:
+                db.execute(
+                    "INSERT INTO memberships (organisation_id, account_id, role) VALUES (?, ?, ?)",
+                    (organisation_id, account["id"], payload.role),
+                )
+            except sqlite3.IntegrityError as error:
+                raise HTTPException(409, "Account is already in this organisation") from error
+        return {"account_id": account["id"], "email": account["email"], "role": payload.role}
+
+    @app.put(
+        "/api/organisations/{organisation_id}/members/{account_id}/role",
+        response_model=OrganisationMember,
+    )
+    def update_organisation_member_role(
+        organisation_id: str,
+        account_id: str,
+        payload: OrganisationMemberRoleUpdate,
+        session: Annotated[sqlite3.Row, Depends(current_session)],
+    ):
+        with connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            require_role(db, session["account_id"], organisation_id, {"owner"})
+            current = db.execute(
+                """SELECT m.role, a.email FROM memberships m JOIN accounts a ON a.id = m.account_id
+                   WHERE m.organisation_id = ? AND m.account_id = ?""",
+                (organisation_id, account_id),
+            ).fetchone()
+            if current is None:
+                raise HTTPException(404, "Organisation member not found")
+            if account_id == session["account_id"] and payload.role != "owner":
+                raise HTTPException(409, "An owner cannot remove their own owner role")
+            if current["role"] == "owner" and payload.role != "owner":
+                owner_count = db.execute(
+                    "SELECT COUNT(*) FROM memberships WHERE organisation_id = ? AND role = 'owner'",
+                    (organisation_id,),
+                ).fetchone()[0]
+                if owner_count <= 1:
+                    raise HTTPException(409, "An organisation must retain at least one owner")
+            if current["role"] != payload.role:
+                db.execute(
+                    """INSERT INTO membership_role_events
+                       (id, organisation_id, account_id, actor_account_id, previous_role, new_role, created_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                    (str(uuid4()), organisation_id, account_id, session["account_id"], current["role"],
+                     payload.role, datetime.now(timezone.utc).isoformat()),
+                )
+            db.execute(
+                "UPDATE memberships SET role = ? WHERE organisation_id = ? AND account_id = ?",
+                (payload.role, organisation_id, account_id),
+            )
+        return {"account_id": account_id, "email": current["email"], "role": payload.role}
+
     @app.get("/api/organisations/{organisation_id}/crop-profiles", response_model=list[CropProfileRecord])
     def list_crop_profiles(organisation_id: str, session: Annotated[sqlite3.Row, Depends(current_session)]):
         with connect() as db:
-            membership(db, session["account_id"], organisation_id)
+            role = membership(db, session["account_id"], organisation_id)
             rows = db.execute(
                 """SELECT id, crop, variety, growth_stage, growing_environment, thresholds, sources,
                           status, reviewer, created_at, actor_id
@@ -711,14 +852,14 @@ def create_app(database: Path) -> FastAPI:
                    FROM crop_profile_reviews r JOIN accounts a ON a.id = r.reviewer_account_id
                    WHERE r.organisation_id = ? ORDER BY r.created_at, r.id""",
                 (organisation_id,),
-            ).fetchall()
+            ).fetchall() if role["role"] in {"owner", "manager", "agronomist"} else []
             verifications = db.execute(
                 """SELECT v.id, v.profile_id, v.source_review_id, v.outcome, v.evidence_reference, v.notes,
                           v.reviewer_account_id, v.verifier_account_id, a.email AS verifier_email, v.created_at
                    FROM crop_qualification_verifications v JOIN accounts a ON a.id = v.verifier_account_id
                    WHERE v.organisation_id = ? ORDER BY v.created_at, v.id""",
                 (organisation_id,),
-            ).fetchall()
+            ).fetchall() if role["role"] in {"owner", "manager", "agronomist"} else []
         by_profile: dict[str, list[dict]] = {}
         by_review: dict[str, list[dict]] = {}
         for verification in verifications:
@@ -763,7 +904,7 @@ def create_app(database: Path) -> FastAPI:
             "actor_id": session["account_id"],
         }
         with connect() as db:
-            membership(db, session["account_id"], organisation_id)
+            require_role(db, session["account_id"], organisation_id, {"owner", "manager", "agronomist"})
             db.execute(
                 """INSERT INTO crop_profiles
                    (id, organisation_id, crop, variety, growth_stage, growing_environment,
@@ -796,7 +937,9 @@ def create_app(database: Path) -> FastAPI:
             "created_at": datetime.now(timezone.utc).isoformat(),
         }
         with connect() as db:
-            membership(db, session["account_id"], organisation_id)
+            role = require_role(db, session["account_id"], organisation_id, {"owner", "manager", "agronomist"})
+            if payload.qualification_claim and role["role"] != "agronomist":
+                raise HTTPException(403, "Only an agronomist can submit a qualification claim")
             exists = db.execute(
                 "SELECT 1 FROM crop_profiles WHERE id = ? AND organisation_id = ?",
                 (profile_id, organisation_id),
@@ -835,7 +978,7 @@ def create_app(database: Path) -> FastAPI:
             **payload.model_dump(), "created_at": datetime.now(timezone.utc).isoformat(),
         }
         with connect() as db:
-            membership(db, session["account_id"], organisation_id)
+            require_role(db, session["account_id"], organisation_id, {"agronomist"})
             source_review = db.execute(
                 """SELECT reviewer_account_id, qualification_claim, qualification_evidence_reference
                    FROM crop_profile_reviews
@@ -848,6 +991,12 @@ def create_app(database: Path) -> FastAPI:
                 raise HTTPException(409, "A different organisation account must record the qualification check")
             if not source_review["qualification_claim"]:
                 raise HTTPException(409, "The source review has no qualification claim to verify")
+            reviewer_role = db.execute(
+                "SELECT role FROM memberships WHERE organisation_id = ? AND account_id = ?",
+                (organisation_id, source_review["reviewer_account_id"]),
+            ).fetchone()
+            if reviewer_role is None or reviewer_role["role"] != "agronomist":
+                raise HTTPException(409, "The reviewer does not hold the organisation agronomist role")
             if payload.outcome == "verified_by_org_member" and not source_review["qualification_evidence_reference"]:
                 raise HTTPException(409, "The source review has no private credential evidence reference")
             verification["reviewer_account_id"] = source_review["reviewer_account_id"]
@@ -883,7 +1032,7 @@ def create_app(database: Path) -> FastAPI:
         session: Annotated[sqlite3.Row, Depends(current_session)],
     ):
         with connect() as db:
-            membership(db, session["account_id"], organisation_id)
+            require_role(db, session["account_id"], organisation_id, {"owner", "manager"})
             record = {
                 "id": str(uuid4()), "organisation_id": organisation_id, **payload.model_dump(),
                 "status": "simulated" if payload.protocol == "simulated" else "setup_required",
@@ -1090,7 +1239,7 @@ def create_app(database: Path) -> FastAPI:
         if payload.action not in INSPECTION_ACTIONS:
             raise HTTPException(422, "Only manual inspection recommendations are allowed")
         with connect() as db:
-            membership(db, session["account_id"], organisation_id)
+            require_role(db, session["account_id"], organisation_id, {"owner", "manager", "agronomist", "member"})
             try:
                 db.execute(
                     """INSERT INTO passports VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
@@ -1116,7 +1265,10 @@ def create_app(database: Path) -> FastAPI:
     def append_passport_event(organisation_id: str, passport_id: str, payload: PassportEventCreate,
                               session: Annotated[sqlite3.Row, Depends(current_session)]):
         with connect() as db:
-            membership(db, session["account_id"], organisation_id)
+            if payload.kind == "approval":
+                require_role(db, session["account_id"], organisation_id, {"owner", "manager"})
+            else:
+                membership(db, session["account_id"], organisation_id)
             db.execute("BEGIN IMMEDIATE")
             existing = db.execute(
                 """SELECT 1 FROM passport_events

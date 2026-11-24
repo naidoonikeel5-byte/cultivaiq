@@ -5,6 +5,7 @@
 - Added private permission and qualification evidence references plus self-reported qualification claims to FarmDNA source reviews.
 - Added a second-person, append-only credential evidence check requiring a distinct organisation account; it is an internal attestation and does not provide external accreditation.
 - Added SQLite schema version 7 and tests for tenant isolation, self-review rejection and append-only review/verification events. Crop rules remain disabled.
+- Added organisation roles (owner, manager, agronomist, member), owner-managed role assignment for existing accounts and role-gated team, device, crop profile and approval operations. Existing owners are preserved by schema migration 8. Migration 9 records immutable role-change events and limits private FarmDNA evidence details to owner, manager and agronomist roles.
 - Added a membership-scoped NASA POWER daily historical climate query and Weather & Climate workspace with explicit location sharing, source labels and no local response storage.
 
 - Added tenant-scoped FarmDNA tomato profile drafts with threshold range fields and source provenance; drafts are not validated or active in rules.

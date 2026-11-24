@@ -49,7 +49,15 @@ class IdentityTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("actor_id", created.json()["events"][0])
                 self.assertEqual((await client.get(f"/api/organisations/{organisation_id}/passports",
                                                    headers=other)).status_code, 404)
+                members_url = f"/api/organisations/{organisation_id}/members"
+                added = await client.post(members_url, headers=owner, json={"email": "other@example.org", "role": "member"})
+                self.assertEqual(added.status_code, 201, added.text)
                 passport_url = f"/api/organisations/{organisation_id}/passports/DP-case-1/events"
+                denied_approval = await client.post(passport_url, headers=other, json={
+                    "kind": "approval", "status": "Approved", "at": "2026-11-24T08:01:00Z",
+                    "idempotency_key": "member-approval-attempt",
+                })
+                self.assertEqual(denied_approval.status_code, 403)
                 approved = await client.post(passport_url, headers=owner, json={
                     "kind": "approval", "status": "Approved", "at": "2026-11-24T08:01:00Z",
                     "idempotency_key": "approve-case-1",
@@ -90,7 +98,7 @@ class IdentityTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(len(page.json()), 1)
                 second_page = await client.get(memory_url, headers=owner, params={"limit": 1, "offset": 1})
                 self.assertEqual(second_page.json(), [])
-                self.assertEqual((await client.get(memory_url, headers=other)).status_code, 404)
+                self.assertEqual((await client.get(memory_url, headers=other)).status_code, 200)
                 invalid_filter = await client.get(memory_url, headers=owner, params={"assessment": "Maybe"})
                 self.assertEqual(invalid_filter.status_code, 422)
                 duplicate = await client.post(passport_url, headers=owner, json={
@@ -113,7 +121,7 @@ class IdentityTests(unittest.IsolatedAsyncioTestCase):
                     headers=other, json={"kind": "approval", "status": "Approved", "at": "2026-11-24T08:06:00Z",
                           "idempotency_key": "other-approve"},
                 )
-                self.assertEqual(forbidden.status_code, 404)
+                self.assertEqual(forbidden.status_code, 403)
 
     async def test_additive_migration_preserves_existing_passport_events(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -154,7 +162,7 @@ class IdentityTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(db.execute(
                         "SELECT idempotency_key FROM passport_events WHERE id = 'event-1'"
                     ).fetchone()[0], "event-1")
-                    self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 7)
+                    self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 9)
 
     async def test_readings_and_investigations_are_validated_and_tenant_scoped(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -265,7 +273,52 @@ class IdentityTests(unittest.IsolatedAsyncioTestCase):
 
                 owner, organisation_id = await register("profiles@example.org", "Tomato Farm")
                 other, other_org = await register("other-profiles@example.org", "Other Farm")
+                verifier, _ = await register("verifier@example.org", "Verifier Farm")
                 path = f"/api/organisations/{organisation_id}/crop-profiles"
+                members_path = f"/api/organisations/{organisation_id}/members"
+                added_reviewer = await client.post(members_path, headers=owner, json={
+                    "email": "other-profiles@example.org", "role": "agronomist",
+                })
+                self.assertEqual(added_reviewer.status_code, 201, added_reviewer.text)
+                added_verifier = await client.post(members_path, headers=owner, json={
+                    "email": "verifier@example.org", "role": "agronomist",
+                })
+                self.assertEqual(added_verifier.status_code, 201, added_verifier.text)
+                self.assertEqual(len((await client.get(members_path, headers=owner)).json()), 3)
+                self.assertEqual((await client.post(members_path, headers=other, json={
+                    "email": "verifier@example.org", "role": "member",
+                })).status_code, 403)
+                self.assertEqual((await client.post(members_path, headers=owner, json={
+                    "email": "unregistered@example.org", "role": "member",
+                })).status_code, 404)
+                owner_account = next(member["account_id"] for member in (await client.get(members_path, headers=owner)).json()
+                                     if member["role"] == "owner")
+                self.assertEqual((await client.put(f"{members_path}/{owner_account}/role", headers=owner, json={
+                    "role": "manager",
+                })).status_code, 409)
+                self.assertEqual((await client.put(f"{members_path}/{added_reviewer.json()['account_id']}/role", headers=other, json={
+                    "role": "member",
+                })).status_code, 403)
+                self.assertEqual((await client.put(f"{members_path}/{added_reviewer.json()['account_id']}/role", headers=owner, json={
+                    "role": "manager",
+                })).status_code, 200)
+                self.assertEqual((await client.put(f"{members_path}/{added_reviewer.json()['account_id']}/role", headers=owner, json={
+                    "role": "agronomist",
+                })).status_code, 200)
+                self.assertEqual((await client.put(f"{members_path}/{added_verifier.json()['account_id']}/role", headers=owner, json={
+                    "role": "member",
+                })).status_code, 200)
+                member_payload = {"crop": "tomato", "variety": "Other cultivar", "growth_stage": "Flowering",
+                    "growing_environment": "Hydroponic greenhouse", "thresholds": {}, "sources": [{"title":"Ref","publisher":"Pub","url":"https://example.org/ref","publication_date":"2026","licence":"reference","retrieved_at":"2026-11-24T09:00:00Z"}], "reviewer":"Not assigned"}
+                denied_profile = await client.post(path, headers=verifier, json=member_payload)
+                self.assertEqual(denied_profile.status_code, 403)
+                self.assertEqual((await client.post(f"/api/organisations/{organisation_id}/devices", headers=verifier, json={
+                    "external_id": "MEMBER-DEVICE", "name": "Member device", "device_type": "sensor",
+                    "protocol": "simulated", "zone": "GH-01 North",
+                })).status_code, 403)
+                self.assertEqual((await client.put(f"{members_path}/{added_verifier.json()['account_id']}/role", headers=owner, json={
+                    "role": "agronomist",
+                })).status_code, 200)
                 payload = {
                     "crop": "tomato", "variety": "Demo variety", "growth_stage": "Flowering",
                     "growing_environment": "Hydroponic greenhouse",
@@ -281,34 +334,38 @@ class IdentityTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(created.json()["sources"][0]["publisher"], "Farm agronomist")
                 self.assertEqual((await client.get(path, headers=owner)).json()[0]["id"], created.json()["id"])
                 review_path = f"{path}/{created.json()['id']}/reviews"
-                review = await client.post(review_path, headers=owner, json={
+                review_payload = {
                     "outcome": "permission_claim_recorded",
-                    "notes": "Owner states a permission email exists; evidence has not been checked.",
+                    "notes": "Permission record and qualification evidence supplied for internal review.",
                     "permission_evidence_reference": "legal-docs/permission-email-2026-11",
                     "qualification_claim": "Diploma in horticulture; greenhouse crop advisory experience",
                     "qualification_evidence_reference": "private-credentials/credential-doc-77",
-                })
+                }
+                rejected_qualification = await client.post(review_path, headers=owner, json=review_payload)
+                self.assertEqual(rejected_qualification.status_code, 403)
+                review = await client.post(review_path, headers=other, json=review_payload)
                 self.assertEqual(review.status_code, 201, review.text)
-                self.assertEqual(review.json()["reviewer_email"], "profiles@example.org")
-                self.assertEqual(review.json()["reviewer_account_id"], created.json()["actor_id"])
+                self.assertEqual(review.json()["reviewer_email"], "other-profiles@example.org")
+                self.assertEqual(review.json()["reviewer_account_id"], added_reviewer.json()["account_id"])
                 self.assertEqual(review.json()["permission_evidence_reference"], "legal-docs/permission-email-2026-11")
                 self.assertEqual(review.json()["qualification_claim"], "Diploma in horticulture; greenhouse crop advisory experience")
                 self.assertEqual(review.json()["qualification_evidence_reference"], "private-credentials/credential-doc-77")
-                with sqlite3.connect(Path(directory) / "profiles.db") as db:
-                    reviewer_account = db.execute("SELECT id FROM accounts WHERE email = ?", ("other-profiles@example.org",)).fetchone()[0]
-                    db.execute("INSERT INTO memberships VALUES (?, ?, 'owner')", (organisation_id, reviewer_account))
                 verification_path = f"{review_path}/{review.json()['id']}/qualification-verifications"
-                verification = await client.post(verification_path, headers=other, json={
+                verification = await client.post(verification_path, headers=verifier, json={
                     "outcome": "verified_by_org_member", "evidence_reference": "registrar-check/record-009",
                     "notes": "Second account recorded a check against the supplied credential record.",
                 })
                 self.assertEqual(verification.status_code, 201, verification.text)
-                self.assertEqual(verification.json()["reviewer_account_id"], created.json()["actor_id"])
+                self.assertEqual(verification.json()["reviewer_account_id"], added_reviewer.json()["account_id"])
                 self.assertNotEqual(verification.json()["verifier_account_id"], verification.json()["reviewer_account_id"])
-                self.assertEqual(verification.json()["verifier_email"], "other-profiles@example.org")
+                self.assertEqual(verification.json()["verifier_email"], "verifier@example.org")
                 profile_after_verification = (await client.get(path, headers=owner)).json()[0]
                 self.assertEqual(profile_after_verification["reviews"][0]["verifications"], [verification.json()])
-                self.assertEqual((await client.post(verification_path, headers=owner, json={
+                self.assertEqual((await client.put(f"{members_path}/{added_verifier.json()['account_id']}/role", headers=owner, json={
+                    "role": "member",
+                })).status_code, 200)
+                self.assertEqual((await client.get(path, headers=verifier)).json()[0]["reviews"], [])
+                self.assertEqual((await client.post(verification_path, headers=other, json={
                     "outcome": "verified_by_org_member", "evidence_reference": "self-check/one",
                     "notes": "The same profile reviewer cannot verify their own qualification.",
                 })).status_code, 409)
@@ -339,6 +396,11 @@ class IdentityTests(unittest.IsolatedAsyncioTestCase):
                         db.execute("UPDATE crop_qualification_verifications SET notes = 'changed' WHERE id = ?", (verification.json()["id"],))
                     with self.assertRaises(sqlite3.IntegrityError):
                         db.execute("DELETE FROM crop_qualification_verifications WHERE id = ?", (verification.json()["id"],))
+                    role_event = db.execute("SELECT id FROM membership_role_events LIMIT 1").fetchone()[0]
+                    with self.assertRaises(sqlite3.IntegrityError):
+                        db.execute("UPDATE membership_role_events SET new_role = 'member' WHERE id = ?", (role_event,))
+                    with self.assertRaises(sqlite3.IntegrityError):
+                        db.execute("DELETE FROM membership_role_events WHERE id = ?", (role_event,))
                 self.assertEqual((await client.get(path, headers=other)).status_code, 200)
                 self.assertEqual((await client.get(f"/api/organisations/{other_org}/crop-profiles", headers=owner)).status_code, 404)
                 invalid_range = await client.post(path, headers=owner, json={

@@ -29,6 +29,9 @@ export type MemoryEntry = {
   actor_id: string;
 };
 
+export type OrganisationMember = {account_id:string;email:string;role:'owner'|'manager'|'agronomist'|'member'};
+export type OrganisationRole = OrganisationMember['role'];
+
 async function request<T>(path: string, token: string, init?: RequestInit): Promise<T> {
   if (!baseUrl) throw new Error('Set VITE_API_BASE_URL to connect to the CultivaIQ API.');
   const response = await fetch(`${baseUrl}${path}`, {
@@ -158,6 +161,18 @@ export type NasaPowerClimate = {
 };
 
 export const cultivaApi = {
+  async listOrganisationMembers(token:string,organisationId:string):Promise<OrganisationMember[]>{
+    return request<OrganisationMember[]>(`/api/organisations/${encodeURIComponent(organisationId)}/members`,token);
+  },
+
+  async addOrganisationMember(token:string,organisationId:string,email:string,role:Exclude<OrganisationRole,'owner'>):Promise<OrganisationMember>{
+    return request<OrganisationMember>(`/api/organisations/${encodeURIComponent(organisationId)}/members`,token,{method:'POST',body:JSON.stringify({email,role})});
+  },
+
+  async updateOrganisationMemberRole(token:string,organisationId:string,accountId:string,role:OrganisationRole):Promise<OrganisationMember>{
+    return request<OrganisationMember>(`/api/organisations/${encodeURIComponent(organisationId)}/members/${encodeURIComponent(accountId)}/role`,token,{method:'PUT',body:JSON.stringify({role})});
+  },
+
   async getNasaPowerDaily(token:string,organisationId:string,latitude:number,longitude:number,start:string,end:string):Promise<NasaPowerClimate>{
     return request<NasaPowerClimate>(`/api/organisations/${encodeURIComponent(organisationId)}/climate/nasa-power/daily`,token,{
       method:'POST',body:JSON.stringify({latitude,longitude,start:start.replaceAll('-',''),end:end.replaceAll('-','')}),

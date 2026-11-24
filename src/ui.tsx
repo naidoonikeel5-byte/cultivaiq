@@ -1,20 +1,22 @@
 import { advanceDecision, decisionDate, inspectionActions, newDecision, type DecisionEvent } from './lib/decision';
 import { DecisionFollowUp, FarmMemory } from './decision-workspace';
-import { cultivaApi, type CropProfileRecord, type CropProfileReviewRecord, type CropQualificationVerificationRecord, type DeviceRecord, type InvestigationRecord, type MemoryEntry, type NasaPowerClimate, type ReadingRecord } from './lib/api';
+import { cultivaApi, type CropProfileRecord, type CropProfileReviewRecord, type CropQualificationVerificationRecord, type DeviceRecord, type InvestigationRecord, type MemoryEntry, type NasaPowerClimate, type OrganisationMember, type OrganisationRole, type ReadingRecord } from './lib/api';
 import ownership from '../OWNERSHIP.md?raw';
 import { useEffect, useState, type FormEvent } from 'react';
-import { Activity, AlertTriangle, ArrowDownRight, ArrowRight, ArrowUpRight, Bell, Check, ChevronDown, CircleHelp, CloudSun, Cpu, Droplets, Gauge, Leaf, Menu, Microscope, MoreHorizontal, Network, Plus, Search, Shield, ShieldCheck, Sprout, Thermometer, Waves, X } from 'lucide-react';
+import { Activity, AlertTriangle, ArrowDownRight, ArrowRight, ArrowUpRight, Bell, Check, ChevronDown, CircleHelp, CloudSun, Cpu, Droplets, Gauge, Leaf, Menu, Microscope, MoreHorizontal, Network, Plus, Search, Shield, ShieldCheck, Sprout, Thermometer, Users, Waves, X } from 'lucide-react';
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { assessReadings, chainReaction, compareScenarios, demoCases, demoDecisions, demoIncidents, initialReadings, sensorFreshness, simulateIncident, type CaseItem, type Decision, type Reading } from './lib/engine';
 
-type Page = 'Command Centre'|'RootTrace'|'FutureSight'|'Weather & Climate'|'Live Sensors'|'Device Management'|'DecisionPassport'|'Farm Digital Twin'|'FarmDNA'|'FarmShield'|'FarmFinance'|'Farm Memory'|'About CultivaIQ';
-const nav: {group:string;items:Page[]}[]=[{group:'INTELLIGENCE',items:['Command Centre','RootTrace','FutureSight','Weather & Climate','FarmDNA','FarmShield']},{group:'OPERATIONS',items:['Live Sensors','Device Management','Farm Digital Twin','FarmFinance']},{group:'ACCOUNTABILITY',items:['DecisionPassport','Farm Memory','About CultivaIQ']}];
-const iconFor:Record<Page,any>={'Command Centre':Gauge,'RootTrace':Microscope,'FutureSight':Activity,'Weather & Climate':CloudSun,'Live Sensors':Waves,'Device Management':Cpu,'DecisionPassport':ShieldCheck,'Farm Digital Twin':Network,'FarmDNA':Sprout,'FarmShield':Shield,'FarmFinance':ArrowUpRight,'Farm Memory':Leaf,'About CultivaIQ':CircleHelp};
+type Page = 'Command Centre'|'RootTrace'|'FutureSight'|'Weather & Climate'|'Live Sensors'|'Device Management'|'DecisionPassport'|'Farm Digital Twin'|'FarmDNA'|'FarmShield'|'FarmFinance'|'Farm Memory'|'Team Management'|'About CultivaIQ';
+const nav: {group:string;items:Page[]}[]=[{group:'INTELLIGENCE',items:['Command Centre','RootTrace','FutureSight','Weather & Climate','FarmDNA','FarmShield']},{group:'OPERATIONS',items:['Live Sensors','Device Management','Farm Digital Twin','FarmFinance']},{group:'ACCOUNTABILITY',items:['DecisionPassport','Farm Memory','Team Management','About CultivaIQ']}];
+const iconFor:Record<Page,any>={'Command Centre':Gauge,'RootTrace':Microscope,'FutureSight':Activity,'Weather & Climate':CloudSun,'Live Sensors':Waves,'Device Management':Cpu,'DecisionPassport':ShieldCheck,'Farm Digital Twin':Network,'FarmDNA':Sprout,'FarmShield':Shield,'FarmFinance':ArrowUpRight,'Farm Memory':Leaf,'Team Management':Users,'About CultivaIQ':CircleHelp};
 const series=[{time:'06:00',temp:22.1,moisture:58},{time:'08:00',temp:24.4,moisture:55},{time:'10:00',temp:28.9,moisture:45},{time:'12:00',temp:31.8,moisture:34},{time:'14:00',temp:30.4,moisture:37},{time:'16:00',temp:28.2,moisture:42}];
 function loadState<T>(key:string,fallback:T):T { try { const s=localStorage.getItem(key); return s?JSON.parse(s):fallback; } catch { return fallback; } }
 function App(){
  const [apiToken, setApiToken] = useState(() => sessionStorage.getItem('ciq_api_token') || '');
  const [organisations, setOrganisations] = useState<Array<{id:string;name:string;role:string}>>([]);
+ const [organisationMembers,setOrganisationMembers] = useState<OrganisationMember[]>([]);
+ const [teamError,setTeamError] = useState('');
  const [organisationId, setOrganisationId] = useState(() => sessionStorage.getItem('ciq_organisation') || '');
  const [apiStatus, setApiStatus] = useState('');
  const [memoryEntries, setMemoryEntries] = useState<MemoryEntry[] | undefined>();
@@ -74,6 +76,12 @@ function App(){
   void load();
   return () => { cancelled = true; };
  }, [apiToken]);
+ useEffect(()=>{
+  if(!apiToken||!organisationId){setOrganisationMembers([]);return;}
+  let cancelled=false;
+  cultivaApi.listOrganisationMembers(apiToken,organisationId).then(items=>{if(!cancelled){setOrganisationMembers(items);setTeamError('');}}).catch(error=>{if(!cancelled)setTeamError(error instanceof Error?error.message:'Could not load organisation members.');});
+  return()=>{cancelled=true;};
+ },[apiToken,organisationId]);
  useEffect(() => {
   if (!apiToken || !organisationId) return;
   const timer = window.setTimeout(() => {
@@ -192,6 +200,16 @@ function App(){
    flash('Qualification check recorded by a second organisation account');
   } catch(error) { flash(error instanceof Error?error.message:'Could not record qualification check.'); }
  };
+ const addTeamMember=async(email:string,role:Exclude<OrganisationRole,'owner'>)=>{
+  if(!apiToken||!organisationId)return;
+  try{const saved=await cultivaApi.addOrganisationMember(apiToken,organisationId,email,role);setOrganisationMembers(previous=>[...previous,saved].sort((a,b)=>a.role==='owner'?-1:b.role==='owner'?1:a.email.localeCompare(b.email)));flash('Organisation member added');}
+  catch(error){setTeamError(error instanceof Error?error.message:'Could not add member.');}
+ };
+ const changeTeamRole=async(accountId:string,role:OrganisationRole)=>{
+  if(!apiToken||!organisationId)return;
+  try{const saved=await cultivaApi.updateOrganisationMemberRole(apiToken,organisationId,accountId,role);setOrganisationMembers(previous=>previous.map(member=>member.account_id===accountId?saved:member));flash('Organisation role updated');}
+  catch(error){setTeamError(error instanceof Error?error.message:'Could not update role.');}
+ };
  const createDecision = async (caseItem: CaseItem, action: string) => {
   const decision = newDecision(caseItem, action, `DP-${crypto.randomUUID()}`, new Date().toISOString());
   if (!decision) {
@@ -260,6 +278,7 @@ setReadings(mapReadings(samples));setCases(mapCases(investigations));setDevices(
    {page==='FarmDNA'&&<CropProfiles profiles={cropProfiles} connected={Boolean(apiToken&&organisationId)} onCreate={addCropProfile} onReview={reviewCropProfile} onVerify={verifyCropReviewer}/>}
    {(page==='FarmShield'||page==='FarmFinance')&&<Coming page={page}/>}
    {page==='Farm Memory'&&<FarmMemory decisions={decisions} serverEntries={apiToken && organisationId ? memoryEntries : undefined} loading={memoryLoading} error={memoryError} onSearch={apiToken && organisationId ? setMemoryQuery : undefined}/>}
+   {page==='Team Management'&&<TeamManagement connected={Boolean(apiToken&&organisationId)} role={(organisations.find(item=>item.id===organisationId)?.role||'member') as OrganisationRole} members={organisationMembers} error={teamError} onAdd={addTeamMember} onRole={changeTeamRole}/>}
    {page==='About CultivaIQ'&&<About/>}
    <footer><span>© 2026 Nikeel Naidoo · CultivaIQ</span><span>Simulation data is illustrative and is not agronomic advice.</span><button onClick={()=>setPage('About CultivaIQ')}>About CultivaIQ <ArrowRight size={13}/></button></footer>
   </div></main>
@@ -278,7 +297,7 @@ function mapCases(records: InvestigationRecord[]): CaseItem[] {
  return records.map(({id,title,zone,severity,status,evidence,hypothesis,confidence})=>({id,title,zone,severity,status,evidence,hypothesis,confidence}));
 }
 function headingFor(p:Page){return p==='RootTrace'?'RootTrace Investigations':p==='FutureSight'?'FutureSight Simulator':p==='FarmFinance'?'FarmFinance':p==='Farm Digital Twin'?'Farm Digital Twin':p==='FarmDNA'?'FarmDNA':p==='FarmShield'?'FarmShield Risk Centre':p==='Farm Memory'?'Farm Memory':p==='Live Sensors'?'Live Sensor Monitoring':p==='DecisionPassport'?'DecisionPassport Explorer':p}
-function subheadingFor(p:Page){const m:Record<Page,string>={'Command Centre':'See what needs attention across your farm today.','RootTrace':'Investigate signals with evidence, competing explanations and farmer checks.','FutureSight':'Compare possible actions and the assumptions behind each scenario.','Weather & Climate':'Review NASA POWER historical daily agroclimate estimates for a location you choose. This is not a forecast.','Live Sensors':'Review simulated sensor health, readings and recent trends.','Device Management':'Register simulated devices or prepare a hardware connection. Physical data ingestion is not active yet.','DecisionPassport':'Review recommendations, approvals and recorded outcomes.','Farm Digital Twin':'Explore zones, simulated devices and active investigations.','FarmDNA':'Record tomato variety, stage, greenhouse context and cited threshold drafts. Nothing activates until qualified review.','FarmShield':'Prepare for operational and climate risks with clear response plans.','FarmFinance':'Illustrative cost and exposure views, pending real farm data.','Farm Memory':'A record of observed conditions, decisions and outcomes.','About CultivaIQ':'See the future. Protect the harvest.'};return m[p]}
+function subheadingFor(p:Page){const m:Record<Page,string>={'Command Centre':'See what needs attention across your farm today.','RootTrace':'Investigate signals with evidence, competing explanations and farmer checks.','FutureSight':'Compare possible actions and the assumptions behind each scenario.','Weather & Climate':'Review NASA POWER historical daily agroclimate estimates for a location you choose. This is not a forecast.','Live Sensors':'Review simulated sensor health, readings and recent trends.','Device Management':'Register simulated devices or prepare a hardware connection. Physical data ingestion is not active yet.','DecisionPassport':'Review recommendations, approvals and recorded outcomes.','Farm Digital Twin':'Explore zones, simulated devices and active investigations.','FarmDNA':'Record tomato variety, stage, greenhouse context and cited threshold drafts. Nothing activates until qualified review.','FarmShield':'Prepare for operational and climate risks with clear response plans.','FarmFinance':'Illustrative cost and exposure views, pending real farm data.','Farm Memory':'A record of observed conditions, decisions and outcomes.','Team Management':'Assign scoped organisation roles to existing CultivaIQ accounts.','About CultivaIQ':'See the future. Protect the harvest.'};return m[p]}
 function Metric({label,value,unit,detail,icon:Icon,tone='green',change}:{label:string;value:string;unit?:string;detail:string;icon:any;tone?:string;change?:string}){return <div className="metric-card"><div className="metric-top"><span>{label}</span><span className={`metric-icon ${tone}`}><Icon size={17}/></span></div><div className="metric-value">{value}<small>{unit}</small></div><div className="metric-bottom"><span>{detail}</span>{change&&<em>{change}</em>}</div></div>}
 function CommandCentre({readings,cases,decisions,onSelect,onDecision,onScenario}:{readings:Reading[];cases:CaseItem[];decisions:Decision[];onSelect:(id:string)=>void;onDecision:()=>void;onScenario:()=>void}){
  return <><div className="briefing"><div className="brief-icon"><Leaf size={19}/></div><div className="brief-copy"><div><strong>FarmBrain daily briefing</strong><span className="tag demo">SIMULATED</span></div><p>{cases.length?`${cases.length} RootTrace case${cases.length===1?'':'s'} are in the demo queue. Check the evidence and confirm sensor readings before taking action.`:'No RootTrace cases are currently stored for this demo workspace.'}</p><small>Based on {readings.length} simulated zone readings · Demo context · No external AI provider connected</small></div><button onClick={()=>onSelect(cases[0]?.id||'')}>Review investigation <ArrowRight size={15}/></button></div>
@@ -360,6 +379,18 @@ function WeatherClimate({token,organisationId}:{token:string;organisationId:stri
 }
 const profileThresholdKeys=['temperature_min_c','temperature_max_c','humidity_min_pct','humidity_max_pct','substrate_moisture_min_pct','substrate_moisture_max_pct','ec_min_ms_cm','ec_max_ms_cm'] as const;
 const profileThresholdLabels:Record<typeof profileThresholdKeys[number],string>={temperature_min_c:'Temperature minimum (°C)',temperature_max_c:'Temperature maximum (°C)',humidity_min_pct:'Humidity minimum (%)',humidity_max_pct:'Humidity maximum (%)',substrate_moisture_min_pct:'Substrate moisture minimum (%)',substrate_moisture_max_pct:'Substrate moisture maximum (%)',ec_min_ms_cm:'EC minimum (mS/cm)',ec_max_ms_cm:'EC maximum (mS/cm)'};
+function TeamManagement({connected,role,members,error,onAdd,onRole}:{connected:boolean;role:OrganisationRole;members:OrganisationMember[];error:string;onAdd:(email:string,role:Exclude<OrganisationRole,'owner'>)=>void;onRole:(accountId:string,role:OrganisationRole)=>void}){
+ const [email,setEmail]=useState('');
+ const [newRole,setNewRole]=useState<Exclude<OrganisationRole,'owner'>>('member');
+ const canManage=role==='owner';
+ if(!connected)return <section className="panel team-empty"><h2>Connect an organisation</h2><p>Sign in to manage organisation members and roles.</p></section>;
+ return <div className="team-workspace"><section className="panel team-notice"><span className="tag amber">ROLE CONTROLS · DEVELOPMENT</span><p>Roles are enforced by the API. Owners can add an existing CultivaIQ account by email. The app does not send invitations yet; new users need an account before the owner can add them.</p></section>
+  {error&&<div className="note-box" role="alert">{error}</div>}
+  {canManage&&<section className="panel team-add"><div className="panel-header"><div><h2>Add an existing account</h2><p>Account must already be registered with CultivaIQ.</p></div></div><form className="team-form" onSubmit={event=>{event.preventDefault();onAdd(email,newRole);setEmail('');}}><label>Email address<input required type="email" maxLength={254} value={email} onChange={e=>setEmail(e.target.value)} placeholder="teammate@example.com"/></label><label>Organisation role<select value={newRole} onChange={e=>setNewRole(e.target.value as typeof newRole)}><option value="member">Member</option><option value="manager">Manager</option><option value="agronomist">Agronomist</option></select></label><button className="button primary" type="submit">Add member</button></form></section>}
+  <section className="panel team-list"><div className="panel-header"><div><h2>Organisation members <span className="count">{members.length}</span></h2><p>Role access applies on every API request.</p></div></div>{members.length?members.map(member=><article className="team-member" key={member.account_id}><div className="team-avatar"><Users size={16}/></div><div className="team-member-copy"><b>{member.email}</b><small>Account {member.account_id.slice(0,8)}</small></div>{canManage?<select aria-label={`Role for ${member.email}`} value={member.role} onChange={e=>onRole(member.account_id,e.target.value as OrganisationRole)}><option value="owner">Owner</option><option value="manager">Manager</option><option value="agronomist">Agronomist</option><option value="member">Member</option></select>:<span className="tag neutral">{member.role.toUpperCase()}</span>}</article>):<Empty text="No members found for this organisation."/>}</section>
+  <section className="panel role-guide"><h2>Role permissions</h2><dl><dt>Owner</dt><dd>Manage the organisation team, devices, crop profiles and approvals.</dd><dt>Manager</dt><dd>Manage devices and crop profile drafts; record source review events and approve DecisionPassports.</dd><dt>Agronomist</dt><dd>Manage crop profiles and source reviews; submit qualification claims and verify another agronomist’s claim.</dd><dt>Member</dt><dd>View organisation records and submit manual readings, investigations and proposed DecisionPassports. Cannot manage devices, crop profiles, team roles or approvals.</dd></dl><p>Role assignment is an organisation permission, not proof of accreditation. Credential checks are second-account attestations, not external accreditation. Crop rules remain inactive.</p></section>
+ </div>
+}
 const cropReviewOptions: Array<{value:CropProfileReviewRecord['outcome'];label:string}> = [
  {value:'linked_reference',label:'Link as a reference only'},
  {value:'permission_claim_recorded',label:'Record permission claim · unverified'},
