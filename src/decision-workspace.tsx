@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { assessments, decisionDate, isInspection, type Assessment, type DecisionEvent } from './lib/decision';
 import type { Decision } from './lib/engine';
+import type { MemoryEntry } from './lib/api';
 
 export function DecisionFollowUp({ decision, onEvent }: {
   decision: Decision;
@@ -43,20 +44,36 @@ export function DecisionFollowUp({ decision, onEvent }: {
   </div>;
 }
 
-export function FarmMemory({ decisions }: { decisions: Decision[] }) {
+export function FarmMemory({ decisions, serverEntries, loading, error, onSearch }: {
+  decisions: Decision[];
+  serverEntries?: MemoryEntry[];
+  loading?: boolean;
+  error?: string;
+  onSearch?: (query: string) => void;
+}) {
   const [query, setQuery] = useState('');
-  const recorded = decisions.filter(d => d.outcome);
-  const visible = recorded.filter(d =>
+  const localEntries = decisions.filter(d => d.outcome).filter(d =>
     [d.id, d.caseTitle, d.context?.zone, d.outcome?.assessment, d.outcome?.evidence]
       .join(' ').toLowerCase().includes(query.trim().toLowerCase()),
   );
 
   return <section className="panel passport-panel">
-    <div className="panel-header"><div><h2>Recorded outcomes</h2><p>{recorded.length} simulated follow-up evaluations</p></div></div>
+    <div className="panel-header"><div><h2>Recorded outcomes</h2><p>{serverEntries ? 'Synced organisation records' : `${localEntries.length} local demo evaluations`}</p></div></div>
     <div className="decision-follow-up">
-      <label>Search Farm Memory<input type="search" value={query} onChange={event => setQuery(event.target.value)}/></label>
-      {!visible.length && <p>{recorded.length ? 'No outcomes match your search.' : 'Record an outcome in DecisionPassport to add it here.'}</p>}
-      {visible.map(d => <article className="passport-card memory-entry" key={d.id}>
+      <label>Search Farm Memory<input type="search" value={query} onChange={event => {
+        const value = event.target.value;
+        setQuery(value);
+        onSearch?.(value);
+      }}/></label>
+      {loading && <p role="status">Loading recorded outcomes…</p>}
+      {error && <p role="alert">{error}</p>}
+      {!loading && !error && (serverEntries ?? localEntries).length === 0 && <p>{query ? 'No outcomes match your search.' : 'Record an outcome in DecisionPassport to add it here.'}</p>}
+      {serverEntries ? serverEntries.map(entry => <article className="passport-card memory-entry" key={entry.passport_id}>
+        <h3>{entry.case_title}</h3>
+        <p>{entry.passport_id} · {entry.zone} · {decisionDate(entry.evaluated_at)}</p>
+        <p><strong>{entry.assessment}</strong> · {entry.action}</p>
+        <p>{entry.evidence}</p>
+      </article>) : localEntries.map(d => <article className="passport-card memory-entry" key={d.id}>
         <h3>{d.caseTitle}</h3>
         <p>{d.id} · {d.context?.zone ?? 'Legacy demo record'} · {decisionDate(d.outcome!.at)}</p>
         <p><strong>{d.outcome!.assessment}</strong> · {d.action}</p>

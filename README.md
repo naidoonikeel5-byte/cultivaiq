@@ -23,7 +23,7 @@ A locally runnable React + TypeScript MVP UI with:
 - ChainReaction qualitative consequence chain that avoids unsupported yield and revenue estimates.
 - FutureSight scenario comparison with explicit assumptions and limitations.
 - DecisionPassport records evidence and FarmGuardian checks, demo approval or rejection, inspection notes and an evidence-backed follow-up assessment.
-- Farm Memory searches recorded assessments. RootTrace displays the linked decision events.
+- Farm Memory searches local demo assessments and synced, organisation-scoped outcomes.
 - Simulated live sensors and an interactive 2D greenhouse zone map.
 - FarmDNA, FarmShield and FarmFinance MVP foundations, explicitly labelled as in development.
 - Browser-local persistence remains for simulated farm readings. Signed-in DecisionPassport records use the API. Physical device control and external AI/weather integrations are not connected.

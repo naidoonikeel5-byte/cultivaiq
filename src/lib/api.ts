@@ -16,6 +16,19 @@ type ApiPassport = {
 
 const baseUrl = import.meta.env.VITE_API_BASE_URL?.replace(/\/$/, '');
 
+export type MemoryEntry = {
+  passport_id: string;
+  case_id: string;
+  case_title: string;
+  zone: string;
+  action: string;
+  assessment: NonNullable<Decision['outcome']>['assessment'];
+  evidence: string;
+  inspected_at: string;
+  evaluated_at: string;
+  actor_id: string;
+};
+
 async function request<T>(path: string, token: string, init?: RequestInit): Promise<T> {
   if (!baseUrl) throw new Error('Set VITE_API_BASE_URL to connect to the CultivaIQ API.');
   const response = await fetch(`${baseUrl}${path}`, {
@@ -95,6 +108,17 @@ export const cultivaApi = {
       },
     );
     return mapPassport(item);
+  },
+
+  async listMemory(token: string, organisationId: string, options: {query?: string; assessment?: string; limit?: number; offset?: number} = {}) {
+    const params = new URLSearchParams();
+    for (const [key, value] of Object.entries(options)) {
+      if (value !== undefined && value !== '') params.set(key, String(value));
+    }
+    const query = params.size ? `?${params.toString()}` : '';
+    return request<MemoryEntry[]>(
+      `/api/organisations/${encodeURIComponent(organisationId)}/memory${query}`, token,
+    );
   },
 
   async appendDecisionEvent(token: string, organisationId: string, id: string, event: DecisionEvent, at: string) {

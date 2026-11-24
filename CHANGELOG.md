@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added tenant-scoped Farm Memory search and paginated outcome queries.
+
 - Added tenant-scoped DecisionPassport storage, append-only lifecycle events and frontend API synchronization.
 - Added additive SQLite schema migration, serialized Passport transitions and idempotent retry keys.
 - Added a local FastAPI identity service with organisation onboarding and membership-scoped access.

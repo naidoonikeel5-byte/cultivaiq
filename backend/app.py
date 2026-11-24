@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Annotated
 from uuid import uuid4
 
-from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -148,6 +148,19 @@ class Passport(BaseModel):
     context: dict
     created_at: str
     events: list[dict]
+
+
+class FarmMemoryEntry(BaseModel):
+    passport_id: str
+    case_id: str
+    case_title: str
+    zone: str
+    action: str
+    assessment: str
+    evidence: str
+    inspected_at: str
+    evaluated_at: str
+    actor_id: str
 
 
 def password_hash(password: SecretStr, salt: bytes) -> bytes:
@@ -333,6 +346,62 @@ def create_app(database: Path) -> FastAPI:
                 (organisation_id,),
             ).fetchall()
             return [passport_record(db, organisation_id, row["id"]) for row in ids]
+
+    @app.get("/api/organisations/{organisation_id}/memory", response_model=list[FarmMemoryEntry])
+    def farm_memory(
+        organisation_id: str,
+        session: Annotated[sqlite3.Row, Depends(current_session)],
+        query: Annotated[str, Query(max_length=200)] = "",
+        assessment: str | None = None,
+        limit: Annotated[int, Query(ge=1, le=100)] = 50,
+        offset: Annotated[int, Query(ge=0, le=10000)] = 0,
+    ):
+        if assessment is not None and assessment not in {"Successful", "Unsuccessful", "Inconclusive"}:
+            raise HTTPException(422, "Unknown outcome assessment")
+        search = query.strip().casefold()
+        clauses = ["p.organisation_id = ?"]
+        params: list[object] = [organisation_id]
+        if assessment:
+            clauses.append("json_extract(outcome.payload, '$.assessment') = ?")
+            params.append(assessment)
+        if search:
+            clauses.append("""(
+                lower(p.case_title) LIKE ? OR lower(p.case_id) LIKE ? OR lower(p.zone) LIKE ?
+                OR lower(p.action) LIKE ? OR lower(json_extract(outcome.payload, '$.evidence')) LIKE ?
+            )""")
+            pattern = f"%{search}%"
+            params.extend([pattern] * 5)
+        params.extend([limit, offset])
+        with connect() as db:
+            membership(db, session["account_id"], organisation_id)
+            rows = db.execute(
+                f"""SELECT p.id AS passport_id, p.case_id, p.case_title, p.zone, p.action,
+                           outcome.payload AS outcome_payload, outcome.created_at AS evaluated_at,
+                           outcome.actor_id, inspection.created_at AS inspected_at
+                    FROM passports p
+                    JOIN passport_events inspection
+                      ON inspection.organisation_id = p.organisation_id
+                     AND inspection.passport_id = p.id AND inspection.event_type = 'inspection'
+                    JOIN passport_events outcome
+                      ON outcome.organisation_id = p.organisation_id
+                     AND outcome.passport_id = p.id AND outcome.event_type = 'outcome'
+                    WHERE {" AND ".join(clauses)}
+                    ORDER BY outcome.created_at DESC, p.id
+                    LIMIT ? OFFSET ?""",
+                params,
+            ).fetchall()
+        entries = []
+        for row in rows:
+            payload = json.loads(row["outcome_payload"])
+            entry = {
+                "passport_id": row["passport_id"], "case_id": row["case_id"],
+                "case_title": row["case_title"], "zone": row["zone"], "action": row["action"],
+                "assessment": payload["assessment"], "evidence": payload["evidence"],
+                "inspected_at": row["inspected_at"], "evaluated_at": row["evaluated_at"],
+                "actor_id": row["actor_id"],
+            }
+            entries.append(entry)
+        return entries
 
     @app.post("/api/organisations/{organisation_id}/passports", response_model=Passport, status_code=201)
     def create_passport(organisation_id: str, payload: PassportCreate,

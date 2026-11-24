@@ -75,6 +75,23 @@ class IdentityTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual([event["kind"] for event in events],
                                  ["created", "approval", "inspection", "outcome"])
                 self.assertEqual(events[-1]["assessment"], "Inconclusive")
+                memory_url = f"/api/organisations/{organisation_id}/memory"
+                memory = await client.get(memory_url, headers=owner)
+                self.assertEqual(memory.status_code, 200)
+                self.assertEqual(len(memory.json()), 1)
+                self.assertEqual(memory.json()[0]["assessment"], "Inconclusive")
+                self.assertEqual(memory.json()[0]["passport_id"], "DP-case-1")
+                filtered = await client.get(memory_url, headers=owner, params={"assessment": "Inconclusive", "query": "follow-up"})
+                self.assertEqual(len(filtered.json()), 1)
+                no_match = await client.get(memory_url, headers=owner, params={"assessment": "Successful"})
+                self.assertEqual(no_match.json(), [])
+                page = await client.get(memory_url, headers=owner, params={"limit": 1, "offset": 0})
+                self.assertEqual(len(page.json()), 1)
+                second_page = await client.get(memory_url, headers=owner, params={"limit": 1, "offset": 1})
+                self.assertEqual(second_page.json(), [])
+                self.assertEqual((await client.get(memory_url, headers=other)).status_code, 404)
+                invalid_filter = await client.get(memory_url, headers=owner, params={"assessment": "Maybe"})
+                self.assertEqual(invalid_filter.status_code, 422)
                 duplicate = await client.post(passport_url, headers=owner, json={
                     "kind": "outcome", "assessment": "Successful", "evidence": "later", "at": "2026-11-24T08:05:00Z",
                     "idempotency_key": "outcome-case-2",

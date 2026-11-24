@@ -1,6 +1,6 @@
 import { advanceDecision, decisionDate, inspectionActions, newDecision, type DecisionEvent } from './lib/decision';
 import { DecisionFollowUp, FarmMemory } from './decision-workspace';
-import { cultivaApi } from './lib/api';
+import { cultivaApi, type MemoryEntry } from './lib/api';
 import ownership from '../OWNERSHIP.md?raw';
 import { useEffect, useMemo, useState } from 'react';
 import { Activity, AlertTriangle, ArrowDownRight, ArrowRight, ArrowUpRight, Bell, Check, ChevronDown, CircleHelp, CloudSun, Cpu, Droplets, Gauge, Leaf, Menu, Microscope, MoreHorizontal, Network, Plus, Search, Shield, ShieldCheck, Sprout, Thermometer, Waves, X } from 'lucide-react';
@@ -17,6 +17,10 @@ function App(){
  const [organisations, setOrganisations] = useState<Array<{id:string;name:string;role:string}>>([]);
  const [organisationId, setOrganisationId] = useState(() => sessionStorage.getItem('ciq_organisation') || '');
  const [apiStatus, setApiStatus] = useState('');
+ const [memoryEntries, setMemoryEntries] = useState<MemoryEntry[] | undefined>();
+ const [memoryLoading, setMemoryLoading] = useState(false);
+ const [memoryError, setMemoryError] = useState('');
+ const [memoryQuery, setMemoryQuery] = useState('');
  const [apiForm, setApiForm] = useState({email:'',password:'',organisation:''});
  const [page,setPage]=useState<Page>('Command Centre'); const [cases,setCases]=useState<CaseItem[]>(()=>loadState('ciq_cases',demoCases)); const [decisions,setDecisions]=useState<Decision[]>(()=>loadState('ciq_decisions',demoDecisions)); const [readings,setReadings]=useState<Reading[]>(()=>loadState('ciq_readings',initialReadings)); const [selected,setSelected]=useState<string>(cases[0]?.id||''); const [modal,setModal]=useState<'scenario'|'decision'|null>(null); const [mobile,setMobile]=useState(false); const [notice,setNotice]=useState(''); const [futureScenario,setFutureScenario]=useState('');
  useEffect(() => {
@@ -35,7 +39,8 @@ function App(){
     setOrganisationId(selectedOrganisation);
     sessionStorage.setItem('ciq_organisation', selectedOrganisation);
     if (selectedOrganisation) {
-     const records = await cultivaApi.listPassports(apiToken, selectedOrganisation);
+     const [records, memory] = await Promise.all([cultivaApi.listPassports(apiToken, selectedOrganisation), cultivaApi.listMemory(apiToken, selectedOrganisation)]);
+     setMemoryEntries(memory);
      if (!cancelled) setDecisions(previous => {
       const demo = previous.filter(item => !item.context);
       return [...records, ...demo];
@@ -49,6 +54,18 @@ function App(){
   void load();
   return () => { cancelled = true; };
  }, [apiToken]);
+ useEffect(() => {
+  if (!apiToken || !organisationId) return;
+  const timer = window.setTimeout(() => {
+   setMemoryLoading(true);
+   setMemoryError('');
+   cultivaApi.listMemory(apiToken, organisationId, {query: memoryQuery})
+    .then(setMemoryEntries)
+    .catch(error => setMemoryError(error instanceof Error ? error.message : 'Could not load Farm Memory.'))
+    .finally(() => setMemoryLoading(false));
+  }, 250);
+  return () => window.clearTimeout(timer);
+ }, [apiToken, organisationId, memoryQuery]);
  useEffect(()=>{localStorage.setItem('ciq_cases',JSON.stringify(cases));},[cases]); useEffect(()=>{localStorage.setItem('ciq_decisions',JSON.stringify(decisions));},[decisions]); useEffect(()=>{localStorage.setItem('ciq_readings',JSON.stringify(readings));},[readings]);
  const activeCase=cases.find(c=>c.id===selected)||cases[0];
  const flash=(s:string)=>{setNotice(s);window.setTimeout(()=>setNotice(''),2800)};
@@ -84,6 +101,7 @@ function App(){
   if (apiToken && organisationId && decision.context) {
    try {
     const saved = await cultivaApi.appendDecisionEvent(apiToken, organisationId, id, event, at);
+    if (event.kind === 'outcome') setMemoryEntries(await cultivaApi.listMemory(apiToken, organisationId));
     setDecisions(previous => previous.map(item => item.id === id ? saved : item));
    } catch (error) {
     flash(error instanceof Error ? error.message : 'Could not save decision update.');
@@ -97,7 +115,7 @@ function App(){
  return <div className="app-shell">
   <aside className={`sidebar ${mobile?'open':''}`}><div className="brand"><div className="brand-mark"><Sprout size={21}/><span/></div><div><b>Cultiva<span>IQ</span></b><small>FARM INTELLIGENCE</small></div><button className="mobile-close" onClick={()=>setMobile(false)}><X size={17}/></button></div><div className="api-account"><strong>Personal workspace</strong>
   <label>API token<input type="password" autoComplete="off" value={apiForm.password && !apiToken ? apiForm.password : apiToken ? 'Connected' : ''} placeholder="Paste API token" onChange={event=>{const token=event.target.value;setApiForm({...apiForm,password:token});}} /></label>
-  {!apiToken ? <div className="api-auth-fields"><label>Email<input type="email" autoComplete="username" value={apiForm.email} onChange={event=>setApiForm({...apiForm,email:event.target.value})}/></label><label>Organisation name for new account<input value={apiForm.organisation} onChange={event=>setApiForm({...apiForm,organisation:event.target.value})}/></label><button className="button secondary small" onClick={async()=>{try{const base=import.meta.env.VITE_API_BASE_URL?.replace(/\/$/,'');const response=await fetch(`${base}/api/login`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:apiForm.email,password:apiForm.password})});if(!response.ok)throw new Error('Sign in failed. Check your details.');const data=await response.json();setApiToken(data.access_token);sessionStorage.setItem('ciq_api_token',data.access_token);setApiForm({...apiForm,password:''});}catch(error){setApiStatus(error instanceof Error?error.message:'Sign in failed.');}}}>Sign in</button><button className="button secondary small" onClick={async()=>{try{const base=import.meta.env.VITE_API_BASE_URL?.replace(/\/$/,'');const response=await fetch(`${base}/api/register`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:apiForm.email,password:apiForm.password,organisation:apiForm.organisation})});if(!response.ok)throw new Error('Registration failed. Use a valid email, 12+ character password and organisation name.');const data=await response.json();setApiToken(data.access_token);sessionStorage.setItem('ciq_api_token',data.access_token);setApiForm({...apiForm,password:''});}catch(error){setApiStatus(error instanceof Error?error.message:'Registration failed.');}}}>Create account</button></div> : <><label>Organisation<select value={organisationId} onChange={event=>{setOrganisationId(event.target.value);sessionStorage.setItem('ciq_organisation',event.target.value);cultivaApi.listPassports(apiToken,event.target.value).then(records=>{setDecisions(previous=>[...records,...previous.filter(item=>!item.context)]);}).catch(error=>setApiStatus(error.message));}}>{organisations.map(item=><option value={item.id} key={item.id}>{item.name} · {item.role}</option>)}</select></label><button className="button secondary small" onClick={async()=>{try{await fetch(`${import.meta.env.VITE_API_BASE_URL?.replace(/\/$/,'')}/api/logout`,{method:'POST',headers:{Authorization:`Bearer ${apiToken}`}});}finally{sessionStorage.removeItem('ciq_api_token');sessionStorage.removeItem('ciq_organisation');setApiToken('');setOrganisationId('');setApiStatus('Signed out');}}}>Sign out</button></>}
+  {!apiToken ? <div className="api-auth-fields"><label>Email<input type="email" autoComplete="username" value={apiForm.email} onChange={event=>setApiForm({...apiForm,email:event.target.value})}/></label><label>Organisation name for new account<input value={apiForm.organisation} onChange={event=>setApiForm({...apiForm,organisation:event.target.value})}/></label><button className="button secondary small" onClick={async()=>{try{const base=import.meta.env.VITE_API_BASE_URL?.replace(/\/$/,'');const response=await fetch(`${base}/api/login`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:apiForm.email,password:apiForm.password})});if(!response.ok)throw new Error('Sign in failed. Check your details.');const data=await response.json();setApiToken(data.access_token);sessionStorage.setItem('ciq_api_token',data.access_token);setApiForm({...apiForm,password:''});}catch(error){setApiStatus(error instanceof Error?error.message:'Sign in failed.');}}}>Sign in</button><button className="button secondary small" onClick={async()=>{try{const base=import.meta.env.VITE_API_BASE_URL?.replace(/\/$/,'');const response=await fetch(`${base}/api/register`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:apiForm.email,password:apiForm.password,organisation:apiForm.organisation})});if(!response.ok)throw new Error('Registration failed. Use a valid email, 12+ character password and organisation name.');const data=await response.json();setApiToken(data.access_token);sessionStorage.setItem('ciq_api_token',data.access_token);setApiForm({...apiForm,password:''});}catch(error){setApiStatus(error instanceof Error?error.message:'Registration failed.');}}}>Create account</button></div> : <><label>Organisation<select value={organisationId} onChange={event=>{setOrganisationId(event.target.value);sessionStorage.setItem('ciq_organisation',event.target.value);Promise.all([cultivaApi.listPassports(apiToken,event.target.value),cultivaApi.listMemory(apiToken,event.target.value)]).then(([records,memory])=>{setDecisions(previous=>[...records,...previous.filter(item=>!item.context)]);setMemoryEntries(memory);}).catch(error=>setApiStatus(error.message));}}>{organisations.map(item=><option value={item.id} key={item.id}>{item.name} · {item.role}</option>)}</select></label><button className="button secondary small" onClick={async()=>{try{await fetch(`${import.meta.env.VITE_API_BASE_URL?.replace(/\/$/,'')}/api/logout`,{method:'POST',headers:{Authorization:`Bearer ${apiToken}`}});}finally{sessionStorage.removeItem('ciq_api_token');sessionStorage.removeItem('ciq_organisation');setApiToken('');setOrganisationId('');setMemoryEntries(undefined);setApiStatus('Signed out');}}}>Sign out</button></>}
   <small role="status">{apiStatus || (apiToken ? 'Server stored DecisionPassports' : 'Demo mode · sign in to sync DecisionPassports')}</small></div>
   <div className="farm-select"><div className="farm-avatar">CR</div><div><strong>CultivaIQ Research Farm</strong><small>DEMONSTRATION ENVIRONMENT</small></div><ChevronDown size={15}/></div><div className="nav-list">{nav.map(g=><section key={g.group}><p className="nav-label">{g.group}</p>{g.items.map(item=>{const Icon=iconFor[item];return <button key={item} className={`nav-item ${page===item?'active':''}`} onClick={()=>{setPage(item);setMobile(false)}}><Icon size={17}/><span>{item}</span>{item==='RootTrace'&&<em>{cases.length}</em>}</button>})}</section>)}</div><div className="sidebar-bottom"><div className="connection"><span className="pulse"/><div><b>Demo environment</b><small>Simulated farm data</small></div><CircleHelp size={15}/></div><button className="user-profile"><div className="user-avatar">NN</div><div><b>Nikeel Naidoo</b><small>Farm owner</small></div><MoreHorizontal size={18}/></button></div></aside>
   {mobile&&<div className="scrim" onClick={()=>setMobile(false)}/>}
@@ -110,7 +128,7 @@ function App(){
    {page==='DecisionPassport'&&<Passports decisions={decisions} onEvent={recordEvent}/>}
    {page==='Farm Digital Twin'&&<Twin readings={readings} onSelect={id=>{setSelected(id);setPage('RootTrace')}}/>}
    {(page==='FarmDNA'||page==='FarmShield'||page==='FarmFinance')&&<Coming page={page}/>}
-   {page==='Farm Memory'&&<FarmMemory decisions={decisions}/>}
+   {page==='Farm Memory'&&<FarmMemory decisions={decisions} serverEntries={apiToken && organisationId ? memoryEntries : undefined} loading={memoryLoading} error={memoryError} onSearch={apiToken && organisationId ? setMemoryQuery : undefined}/>}
    {page==='About CultivaIQ'&&<About/>}
    <footer><span>© 2026 Nikeel Naidoo · CultivaIQ</span><span>Simulation data is illustrative and is not agronomic advice.</span><button onClick={()=>setPage('About CultivaIQ')}>About CultivaIQ <ArrowRight size={13}/></button></footer>
   </div></main>

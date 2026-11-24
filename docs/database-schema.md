@@ -17,3 +17,5 @@ Passports store an organisation ID, investigation snapshot, allowed inspection a
 ## Local database migration and writes
 
 The API stores a SQLite user version. Its first additive migration adds an idempotency key to existing event rows without deleting their Passport history. Passport lifecycle writes use an immediate SQLite transaction and a unique tenant, record and idempotency key constraint. Repeating a request with the same key returns the saved record. This protects local service retries and concurrent transitions. Shared production deployment still requires a managed relational database and reviewed migration tooling.
+
+The Farm Memory endpoint joins only inspection and outcome events for the selected organisation. Search text and assessment filters are applied in the query, with bounded limit and offset pagination. Each result retains its originating Passport ID and account actor identifier.

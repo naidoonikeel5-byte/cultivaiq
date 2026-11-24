@@ -12,17 +12,17 @@
 - Vitest coverage for the demo rules and decision transition guards.
 
 ## Not implemented / not connected
-- Browser authentication and server-side persistence for farm and decision records.
+- Server-side farm, sensor and investigation persistence, plus production database deployment.
 - Real-time devices, weather, external datasets, image analysis and AI provider.
 - Validated agronomic models or crop-specific thresholds.
 - Physical equipment control, finance/order integration, verified suppliers and billing.
 - Browser workflow automation and CI.
-- Scenario-specific simulations, verified business exposure and server-side audit records. Some existing demo displays use illustrative fixtures.
+- Scenario-specific incident simulations and verified business exposure. Existing Command Centre fixtures remain illustrative.
 
 All demo records are illustrative. The app must not be used to make crop treatment, safety or investment decisions.
 
 ## Identity API milestone
 
-The local FastAPI service supports registration, organisation onboarding, sign-in, sign-out and membership-scoped organisation access. The React preview continues to run as a browser-local simulation. The frontend can register, sign in, select an organisation and create or update server saved DecisionPassports when configured with the API origin. Passport lifecycle events are append only and include the acting account ID. Demo records remain in local storage. Farm records, PostgreSQL migrations, email verification, password reset, hardened browser session storage and production rate limiting remain pending.
+The local FastAPI service supports registration, organisation onboarding, sign-in, sign-out and membership-scoped organisation access. The React preview defaults to browser-local simulation. When configured with an API origin, users can register, sign in, select an organisation and use server-saved DecisionPassports and Farm Memory. Passport lifecycle events are append only and include the acting account ID. Farm Memory filters the organisation event stream by search text and outcome assessment. Demo records remain in local storage. Farm records, PostgreSQL migrations, email verification, password reset, hardened browser session storage and production rate limiting remain pending.
 
 The local API now applies schema version 1 additively to earlier SQLite files, records migration version, serializes state changes in SQLite write transactions and accepts idempotent event retries. This remains a single-machine development service. It is not configured as an online preview API or a production multi-instance datastore.
