@@ -18,6 +18,10 @@ flowchart LR
 
 New DecisionPassports store a copy of the case evidence, zone, hypothesis and inspection ruleset. The decision itself holds each dated transition, so the timeline and Farm Memory read the same browser-local record. The inspection allowlist is enforced when creating and approving a simulated task. Legacy browser records retain their existing fields and can accept follow-up for allowed inspections. Browser storage provides no authenticated actor identity or tamper-resistant audit trail.
 
+## DecisionPassport persistence
+
+The local SQLite service stores passports by organisation and appends each creation, approval, inspection and outcome as an event with the acting account ID. Read and update routes first verify the account's organisation membership, then constrain record queries by both organisation ID and Passport ID. SQLite transaction boundaries keep the current state and its event in the same write. This local store is a development step toward PostgreSQL migrations and a production audit design.
+
 ## Target modular architecture
 
 ```mermaid

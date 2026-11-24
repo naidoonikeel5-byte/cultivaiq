@@ -18,6 +18,76 @@ async def test_client(database):
 
 
 class IdentityTests(unittest.IsolatedAsyncioTestCase):
+    async def test_passports_are_tenant_scoped_and_events_are_append_only(self):
+        with tempfile.TemporaryDirectory() as directory:
+            async with test_client(Path(directory) / "identity.db") as client:
+                async def register(email, organisation):
+                    response = await client.post("/api/register", json={
+                        "email": email, "password": "a strong passphrase 123", "organisation": organisation,
+                    })
+                    self.assertEqual(response.status_code, 201)
+                    token = response.json()["access_token"]
+                    headers = {"Authorization": f"Bearer {token}"}
+                    farm = (await client.get("/api/organisations", headers=headers)).json()[0]
+                    return headers, farm["id"]
+
+                owner, organisation_id = await register("owner@example.org", "North Farm")
+                other, _ = await register("other@example.org", "South Farm")
+                record = {
+                    "id": "DP-case-1", "case_id": "RT-case-1", "case_title": "Warm and dry zone",
+                    "zone": "GH-01 North", "action": "Inspect substrate and verify probe reading",
+                    "status": "Pending approval", "cost_zar": 0,
+                    "context": {"evidence": ["simulated moisture reading"], "hypothesis": "Possible stress",
+                                "ruleset": "demo-inspections-v1"},
+                    "created_at": "2026-11-24T08:00:00Z",
+                }
+                created = await client.post(f"/api/organisations/{organisation_id}/passports",
+                                            headers=owner, json=record)
+                self.assertEqual(created.status_code, 201, created.text)
+                self.assertEqual(created.json()["events"][0]["kind"], "created")
+                self.assertIn("actor_id", created.json()["events"][0])
+                self.assertEqual((await client.get(f"/api/organisations/{organisation_id}/passports",
+                                                   headers=other)).status_code, 404)
+                passport_url = f"/api/organisations/{organisation_id}/passports/DP-case-1/events"
+                approved = await client.post(passport_url, headers=owner, json={
+                    "kind": "approval", "status": "Approved", "at": "2026-11-24T08:01:00Z",
+                })
+                self.assertEqual(approved.status_code, 201, approved.text)
+                self.assertEqual(approved.json()["status"], "Approved")
+                inspection = await client.post(passport_url, headers=owner, json={
+                    "kind": "inspection", "actor": "Farm owner", "notes": "Checked probe and substrate.",
+                    "at": "2026-11-24T08:03:00Z",
+                })
+                self.assertEqual(inspection.status_code, 201, inspection.text)
+                final = await client.post(passport_url, headers=owner, json={
+                    "kind": "outcome", "assessment": "Inconclusive", "evidence": "No follow-up readings available.",
+                    "at": "2026-11-24T08:04:00Z",
+                })
+                self.assertEqual(final.status_code, 201, final.text)
+                events = final.json()["events"]
+                self.assertEqual([event["kind"] for event in events],
+                                 ["created", "approval", "inspection", "outcome"])
+                self.assertEqual(events[-1]["assessment"], "Inconclusive")
+                duplicate = await client.post(passport_url, headers=owner, json={
+                    "kind": "outcome", "assessment": "Successful", "evidence": "later", "at": "2026-11-24T08:05:00Z",
+                })
+                self.assertEqual(duplicate.status_code, 409)
+                unsupported = await client.post(
+                    f"/api/organisations/{organisation_id}/passports", headers=owner,
+                    json={**record, "id": "DP-unsafe", "action": "Start irrigation pump"},
+                )
+                self.assertEqual(unsupported.status_code, 422)
+                invalid_time = await client.post(
+                    f"/api/organisations/{organisation_id}/passports", headers=owner,
+                    json={**record, "id": "DP-invalid-time", "created_at": "tomorrow"},
+                )
+                self.assertEqual(invalid_time.status_code, 422)
+                forbidden = await client.post(
+                    f"/api/organisations/{organisation_id}/passports/DP-case-1/events",
+                    headers=other, json={"kind": "approval", "status": "Approved", "at": "2026-11-24T08:06:00Z"},
+                )
+                self.assertEqual(forbidden.status_code, 404)
+
     async def test_registration_sessions_and_organisation_isolation(self):
         with tempfile.TemporaryDirectory() as directory:
             database = Path(directory) / "identity.db"

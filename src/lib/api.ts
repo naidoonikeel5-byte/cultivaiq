@@ -1,0 +1,103 @@
+import type { Decision } from './engine';
+import type { DecisionEvent } from './decision';
+
+type ApiPassport = {
+  id: string;
+  case_id: string;
+  case_title: string;
+  zone: string;
+  action: string;
+  status: Decision['status'];
+  cost_zar: number;
+  context: NonNullable<Decision['context']>;
+  created_at: string;
+  events: Array<Record<string, string>>;
+};
+
+const baseUrl = import.meta.env.VITE_API_BASE_URL?.replace(/\/$/, '');
+
+async function request<T>(path: string, token: string, init?: RequestInit): Promise<T> {
+  if (!baseUrl) throw new Error('Set VITE_API_BASE_URL to connect to the CultivaIQ API.');
+  const response = await fetch(`${baseUrl}${path}`, {
+    ...init,
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+      ...init?.headers,
+    },
+  });
+  if (!response.ok) {
+    const body = await response.json().catch(() => undefined);
+    throw new Error(body?.detail || `API request failed (${response.status})`);
+  }
+  return response.status === 204 ? undefined as T : response.json();
+}
+
+function mapPassport(item: ApiPassport): Decision {
+  const decision: Decision = {
+    id: item.id,
+    caseTitle: item.case_title,
+    action: item.action,
+    status: item.status,
+    costZar: item.cost_zar,
+    createdAt: item.created_at,
+    context: item.context,
+  };
+  for (const event of item.events) {
+    if (event.kind === 'approval') {
+      decision.approval = { status: event.status as 'Approved' | 'Rejected', at: event.at };
+    }
+    if (event.kind === 'inspection') {
+      decision.inspection = { actor: event.actor, notes: event.notes, at: event.at };
+    }
+    if (event.kind === 'outcome') {
+      decision.outcome = {
+        assessment: event.assessment as NonNullable<Decision['outcome']>['assessment'],
+        evidence: event.evidence,
+        at: event.at,
+      };
+    }
+  }
+  return decision;
+}
+
+export const cultivaApi = {
+  async listPassports(token: string, organisationId: string): Promise<Decision[]> {
+    const items = await request<ApiPassport[]>(
+      `/api/organisations/${encodeURIComponent(organisationId)}/passports`, token,
+    );
+    return items.map(mapPassport);
+  },
+
+  async createPassport(token: string, organisationId: string, decision: Decision): Promise<Decision> {
+    const item = await request<ApiPassport>(
+      `/api/organisations/${encodeURIComponent(organisationId)}/passports`, token,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          id: decision.id,
+          case_id: decision.context!.caseId,
+          case_title: decision.caseTitle,
+          zone: decision.context!.zone,
+          action: decision.action,
+          status: decision.status,
+          cost_zar: decision.costZar,
+          context: decision.context,
+          created_at: decision.createdAt,
+        }),
+      },
+    );
+    return mapPassport(item);
+  },
+
+  async appendDecisionEvent(token: string, organisationId: string, id: string, event: DecisionEvent, at: string) {
+    return request<ApiPassport>(
+      `/api/organisations/${encodeURIComponent(organisationId)}/passports/${encodeURIComponent(id)}/events`,
+      token,
+      {
+        method: 'POST',
+        body: JSON.stringify({ ...event, kind: event.kind, at }),
+      },
+    ).then(mapPassport);
+  },
+};

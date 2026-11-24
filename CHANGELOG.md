@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+
+- Added tenant-scoped DecisionPassport storage, append-only lifecycle events and frontend API synchronization.
 - Added a local FastAPI identity service with organisation onboarding and membership-scoped access.
 
 - Added simulated inspection records, outcome evaluation, searchable Farm Memory and linked incident timeline events.

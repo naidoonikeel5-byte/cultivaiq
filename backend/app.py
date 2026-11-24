@@ -5,7 +5,9 @@ import os
 import secrets
 import sqlite3
 import time
+import json
 from contextlib import asynccontextmanager, closing, contextmanager
+from datetime import datetime
 from pathlib import Path
 from typing import Annotated
 from uuid import uuid4
@@ -14,7 +16,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel, EmailStr, Field, SecretStr, StringConstraints
+from pydantic import BaseModel, EmailStr, Field, SecretStr, StringConstraints, field_validator
 
 SESSION_SECONDS = 8 * 60 * 60
 bearer = HTTPBearer(auto_error=False)
@@ -44,6 +46,32 @@ CREATE TABLE IF NOT EXISTS sessions (
     expires_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS sessions_expiry ON sessions(expires_at);
+CREATE TABLE IF NOT EXISTS passports (
+    id TEXT PRIMARY KEY,
+    organisation_id TEXT NOT NULL REFERENCES organisations(id),
+    case_id TEXT NOT NULL,
+    case_title TEXT NOT NULL,
+    zone TEXT NOT NULL,
+    action TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('Pending approval', 'Approved', 'Rejected')),
+    cost_zar INTEGER NOT NULL DEFAULT 0 CHECK (cost_zar >= 0),
+    context TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS passports_tenant_created
+    ON passports(organisation_id, created_at DESC, id);
+CREATE TABLE IF NOT EXISTS passport_events (
+    id TEXT PRIMARY KEY,
+    organisation_id TEXT NOT NULL,
+    passport_id TEXT NOT NULL REFERENCES passports(id),
+    event_type TEXT NOT NULL CHECK (event_type IN ('created', 'approval', 'inspection', 'outcome')),
+    payload TEXT NOT NULL,
+    actor_id TEXT NOT NULL REFERENCES accounts(id),
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (organisation_id) REFERENCES organisations(id)
+);
+CREATE INDEX IF NOT EXISTS passport_events_tenant_record
+    ON passport_events(organisation_id, passport_id, created_at, id);
 """
 
 
@@ -68,6 +96,51 @@ class Organisation(BaseModel):
     role: str
 
 
+class PassportCreate(BaseModel):
+    id: Annotated[str, StringConstraints(min_length=1, max_length=80)]
+    case_id: Annotated[str, StringConstraints(min_length=1, max_length=100)]
+    case_title: Annotated[str, StringConstraints(min_length=1, max_length=200)]
+    zone: Annotated[str, StringConstraints(min_length=1, max_length=120)]
+    action: Annotated[str, StringConstraints(min_length=1, max_length=200)]
+    status: str = Field(default="Pending approval", pattern=r"^Pending approval$")
+    cost_zar: int = Field(default=0, ge=0, le=100_000_000)
+    context: dict
+    created_at: str
+
+    @field_validator("created_at")
+    @classmethod
+    def valid_created_at(cls, value: str) -> str:
+        return valid_timestamp(value)
+
+
+class PassportEventCreate(BaseModel):
+    kind: str = Field(pattern=r"^(approval|inspection|outcome)$")
+    status: str | None = None
+    actor: str | None = Field(default=None, max_length=100)
+    notes: str | None = Field(default=None, max_length=1000)
+    assessment: str | None = None
+    evidence: str | None = Field(default=None, max_length=1000)
+    at: str
+
+    @field_validator("at")
+    @classmethod
+    def valid_event_at(cls, value: str) -> str:
+        return valid_timestamp(value)
+
+
+class Passport(BaseModel):
+    id: str
+    case_id: str
+    case_title: str
+    zone: str
+    action: str
+    status: str
+    cost_zar: int
+    context: dict
+    created_at: str
+    events: list[dict]
+
+
 def password_hash(password: SecretStr, salt: bytes) -> bytes:
     return hashlib.scrypt(
         password.get_secret_value().encode(), salt=salt, n=2**17, r=8, p=1,
@@ -77,6 +150,16 @@ def password_hash(password: SecretStr, salt: bytes) -> bytes:
 
 def token_digest(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
+
+
+def valid_timestamp(value: str) -> str:
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError as error:
+        raise ValueError("Timestamp must be ISO 8601") from error
+    if parsed.tzinfo is None:
+        raise ValueError("Timestamp must include a timezone")
+    return parsed.isoformat()
 
 
 def create_app(database: Path) -> FastAPI:
@@ -180,6 +263,117 @@ def create_app(database: Path) -> FastAPI:
         if row is None:
             raise HTTPException(404, "Organisation not found")
         return dict(row)
+
+    def membership(db: sqlite3.Connection, account_id: str, organisation_id: str):
+        row = db.execute(
+            "SELECT role FROM memberships WHERE account_id = ? AND organisation_id = ?",
+            (account_id, organisation_id),
+        ).fetchone()
+        if row is None:
+            raise HTTPException(404, "Organisation not found")
+        return row
+
+    def passport_record(db: sqlite3.Connection, organisation_id: str, passport_id: str):
+        row = db.execute(
+            "SELECT * FROM passports WHERE organisation_id = ? AND id = ?",
+            (organisation_id, passport_id),
+        ).fetchone()
+        if row is None:
+            raise HTTPException(404, "Decision Passport not found")
+        events = db.execute(
+            """SELECT id, event_type, payload, created_at, actor_id FROM passport_events
+               WHERE organisation_id = ? AND passport_id = ?""",
+            (organisation_id, passport_id),
+        ).fetchall()
+        events = sorted(events, key=lambda event: (event["created_at"], event["id"]))
+        return {
+            "id": row["id"], "case_id": row["case_id"], "case_title": row["case_title"],
+            "zone": row["zone"], "action": row["action"], "status": row["status"],
+            "cost_zar": row["cost_zar"], "context": json.loads(row["context"]),
+            "created_at": row["created_at"],
+            "events": [{"kind": event["event_type"], **json.loads(event["payload"]),
+                        "at": event["created_at"], "actor_id": event["actor_id"]} for event in events],
+        }
+
+    @app.get("/api/organisations/{organisation_id}/passports", response_model=list[Passport])
+    def list_passports(organisation_id: str, session: Annotated[sqlite3.Row, Depends(current_session)]):
+        with connect() as db:
+            membership(db, session["account_id"], organisation_id)
+            ids = db.execute(
+                "SELECT id FROM passports WHERE organisation_id = ? ORDER BY created_at DESC, id",
+                (organisation_id,),
+            ).fetchall()
+            return [passport_record(db, organisation_id, row["id"]) for row in ids]
+
+    @app.post("/api/organisations/{organisation_id}/passports", response_model=Passport, status_code=201)
+    def create_passport(organisation_id: str, payload: PassportCreate,
+                        session: Annotated[sqlite3.Row, Depends(current_session)]):
+        if payload.action not in {
+            "Inspect substrate and verify probe reading", "Check vent position and inspect leaves",
+            "Confirm irrigation line and flow meter", "Record a manual plant health observation",
+        }:
+            raise HTTPException(422, "Only manual inspection recommendations are allowed")
+        with connect() as db:
+            membership(db, session["account_id"], organisation_id)
+            try:
+                db.execute(
+                    """INSERT INTO passports VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (payload.id, organisation_id, payload.case_id, payload.case_title, payload.zone,
+                     payload.action, payload.status, payload.cost_zar,
+                     json.dumps(payload.context, separators=(",", ":"), sort_keys=True), payload.created_at),
+                )
+            except sqlite3.IntegrityError as error:
+                if "passports.id" in str(error):
+                    raise HTTPException(409, "Decision Passport already exists") from error
+                raise
+            db.execute(
+                """INSERT INTO passport_events VALUES (?, ?, ?, 'created', ?, ?, ?)""",
+                (str(uuid4()), organisation_id, payload.id,
+                 json.dumps({"status": "Pending approval"}, separators=(",", ":")),
+                 session["account_id"], payload.created_at),
+            )
+            return passport_record(db, organisation_id, payload.id)
+
+    @app.post("/api/organisations/{organisation_id}/passports/{passport_id}/events",
+              response_model=Passport, status_code=201)
+    def append_passport_event(organisation_id: str, passport_id: str, payload: PassportEventCreate,
+                              session: Annotated[sqlite3.Row, Depends(current_session)]):
+        with connect() as db:
+            membership(db, session["account_id"], organisation_id)
+            current = passport_record(db, organisation_id, passport_id)
+            event_payload: dict
+            next_status = current["status"]
+            if payload.kind == "approval":
+                if current["status"] != "Pending approval" or payload.status not in {"Approved", "Rejected"}:
+                    raise HTTPException(409, "Decision cannot be approved in its current state")
+                if payload.status == "Approved" and current["action"] not in {
+                    "Inspect substrate and verify probe reading", "Check vent position and inspect leaves",
+                    "Confirm irrigation line and flow meter", "Record a manual plant health observation",
+                }:
+                    raise HTTPException(422, "Only approved manual inspection tasks are allowed")
+                next_status = payload.status
+                event_payload = {"status": payload.status}
+            elif payload.kind == "inspection":
+                if current["status"] != "Approved" or any(item["kind"] == "inspection" for item in current["events"]):
+                    raise HTTPException(409, "Inspection cannot be recorded in its current state")
+                if not payload.actor or not payload.actor.strip() or not payload.notes or not payload.notes.strip():
+                    raise HTTPException(422, "Inspection actor and notes are required")
+                event_payload = {"actor": payload.actor.strip(), "notes": payload.notes.strip()}
+            else:
+                if current["status"] != "Approved" or not any(item["kind"] == "inspection" for item in current["events"]) or any(item["kind"] == "outcome" for item in current["events"]):
+                    raise HTTPException(409, "Outcome cannot be recorded in its current state")
+                if payload.assessment not in {"Successful", "Unsuccessful", "Inconclusive"} or not payload.evidence or not payload.evidence.strip():
+                    raise HTTPException(422, "A valid assessment and evidence are required")
+                event_payload = {"assessment": payload.assessment, "evidence": payload.evidence.strip()}
+            db.execute("UPDATE passports SET status = ? WHERE organisation_id = ? AND id = ?",
+                       (next_status, organisation_id, passport_id))
+            db.execute(
+                "INSERT INTO passport_events VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (str(uuid4()), organisation_id, passport_id, payload.kind,
+                 json.dumps(event_payload, separators=(",", ":"), sort_keys=True),
+                 session["account_id"], payload.at),
+            )
+            return passport_record(db, organisation_id, passport_id)
 
     return app
 

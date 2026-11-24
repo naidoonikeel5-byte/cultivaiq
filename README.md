@@ -26,9 +26,11 @@ A locally runnable React + TypeScript MVP UI with:
 - Farm Memory searches recorded assessments. RootTrace displays the linked decision events.
 - Simulated live sensors and an interactive 2D greenhouse zone map.
 - FarmDNA, FarmShield and FarmFinance MVP foundations, explicitly labelled as in development.
-- Browser-local persistence for demo records. The demo does not use the identity API, physical device control or external AI/weather integration.
+- Browser-local persistence remains for simulated farm readings. Signed-in DecisionPassport records use the API. Physical device control and external AI/weather integrations are not connected.
 
 ## Run locally
+
+Set `VITE_API_BASE_URL=http://localhost:8000` in `.env.local` to enable account access and server stored DecisionPassports. Start the API as described in [DEVELOPMENT.md](DEVELOPMENT.md).
 
 Requirements: Node.js 24 and npm.
 
@@ -39,7 +41,7 @@ npm run dev
 
 Open the local URL printed by Vite. Use `npm run build` for a production bundle and `npm run preview` to serve it locally.
 
-Use `npm test` for the engine and decision workflow tests.
+Use `npm test` for the engine and decision workflow tests. The API suite runs with `python -m unittest backend.test_app` after installing `backend/requirements-dev.txt`. Set `VITE_API_BASE_URL` in `.env.local` to the running API origin, then restart Vite to enable account sign-in and server-saved DecisionPassports.
 
 The existing private [CultivaIQ preview](https://cultivaiq-demo.naidoonikeel5.chatgpt.site) is the visual reference. The intended canonical repository is the private `naidoonikeel5-byte/cultivaiq` GitHub repository.
 
@@ -47,7 +49,7 @@ The optional local identity API supports registration and organisation access. T
 
 ## Technology
 
-React, TypeScript, Vite, Recharts, Lucide icons and custom CSS. The demo uses a standalone frontend. The local FastAPI identity service uses SQLite and targets PostgreSQL for shared environments; see [ARCHITECTURE.md](ARCHITECTURE.md).
+React, TypeScript, Vite, Recharts, Lucide icons and custom CSS. The demo uses browser-local simulation. The optional FastAPI service supports accounts, organisations and persistent DecisionPassports with an append-only event history. Set `VITE_API_BASE_URL` to the API origin to use it. See [DEVELOPMENT.md](DEVELOPMENT.md).
 
 ## Product direction
 

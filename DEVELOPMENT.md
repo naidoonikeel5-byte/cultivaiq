@@ -19,6 +19,7 @@ npm run preview
 - `src/ui.tsx` — MVP screens and interaction flows.
 - `src/lib/engine.ts` — demo data and deterministic domain helpers.
 - `src/lib/decision.ts` — guards for simulated approvals, inspections and follow-up assessments.
+- `src/lib/api.ts` — typed client for organisation DecisionPassports and lifecycle events.
 - `src/decision-workspace.tsx` — follow-up forms and Farm Memory.
 - `src/style.css` — responsive visual system.
 
@@ -37,4 +38,4 @@ python -m unittest backend.test_app
 python -m uvicorn backend.app:app --host 127.0.0.1 --port 8000
 ```
 
-Open `http://127.0.0.1:8000/docs` for the API explorer. Register with an email, a password of 12 to 128 characters and an organisation name. Use the returned bearer token for organisation reads and logout. The server creates the account and first owner membership in one transaction. SQLite stores data under the ignored `.cultivaiq/` directory by default. Set `CULTIVAIQ_DATABASE` in the server environment to override the path.
+Open `http://127.0.0.1:8000/docs` for the API explorer. Register with an email, a password of 12 to 128 characters and an organisation name. Use the returned bearer token for organisation reads and logout. DecisionPassport data and lifecycle events are scoped to the selected organisation. Set `VITE_API_BASE_URL` in `.env.local` to show account controls and synchronize records from the frontend. Browser demo records stay local. The server creates the account and first owner membership in one transaction. SQLite stores data under the ignored `.cultivaiq/` directory by default. Set `CULTIVAIQ_DATABASE` in the server environment to override the path.

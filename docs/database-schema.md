@@ -9,3 +9,7 @@ Every tenant-owned record must have an organisation scope. Use foreign keys, UTC
 ## Local identity storage
 
 The Phase 1 API uses SQLite for organisations, accounts, memberships and sessions. Membership has a composite organisation and account key. Organisation queries join membership using the authenticated account obtained from a server-issued token. Account records store salted scrypt hashes. Session records store token digests and expiry times. PostgreSQL and Alembic remain the target for shared deployments.
+
+## Decision records and event history
+
+Passports store an organisation ID, investigation snapshot, allowed inspection action, approval state and creation time. Events store the organisation ID, passport ID, authenticated actor ID, event type, validated payload and event time. The API appends events and does not provide update or delete routes for event history. Tenant access checks scope both collection and individual record queries.
