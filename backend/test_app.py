@@ -154,7 +154,7 @@ class IdentityTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(db.execute(
                         "SELECT idempotency_key FROM passport_events WHERE id = 'event-1'"
                     ).fetchone()[0], "event-1")
-                    self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 4)
+                    self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 5)
 
     async def test_readings_and_investigations_are_validated_and_tenant_scoped(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -280,6 +280,30 @@ class IdentityTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(created.json()["status"], "draft")
                 self.assertEqual(created.json()["sources"][0]["publisher"], "Farm agronomist")
                 self.assertEqual((await client.get(path, headers=owner)).json()[0]["id"], created.json()["id"])
+                review_path = f"{path}/{created.json()['id']}/reviews"
+                review = await client.post(review_path, headers=owner, json={
+                    "outcome": "permission_claim_recorded",
+                    "notes": "Owner states a permission email exists; evidence has not been checked.",
+                })
+                self.assertEqual(review.status_code, 201, review.text)
+                self.assertEqual(review.json()["reviewer_email"], "profiles@example.org")
+                self.assertEqual(review.json()["reviewer_account_id"], created.json()["actor_id"])
+                self.assertEqual((await client.get(path, headers=owner)).json()[0]["reviews"], [review.json()])
+                self.assertEqual((await client.post(review_path, json={
+                    "outcome": "linked_reference", "notes": "Someone without a session tried this.",
+                })).status_code, 401)
+                self.assertEqual((await client.post(review_path, headers=owner, json={
+                    "outcome": "approved", "notes": "This outcome is deliberately unsupported.",
+                })).status_code, 422)
+                self.assertEqual((await client.post(
+                    f"/api/organisations/{other_org}/crop-profiles/{created.json()['id']}/reviews",
+                    headers=other, json={"outcome": "unsuitable", "notes": "Wrong organisation record."},
+                )).status_code, 404)
+                with sqlite3.connect(Path(directory) / "profiles.db") as db:
+                    with self.assertRaises(sqlite3.IntegrityError):
+                        db.execute("UPDATE crop_profile_reviews SET notes = 'changed' WHERE id = ?", (review.json()["id"],))
+                    with self.assertRaises(sqlite3.IntegrityError):
+                        db.execute("DELETE FROM crop_profile_reviews WHERE id = ?", (review.json()["id"],))
                 self.assertEqual((await client.get(path, headers=other)).status_code, 404)
                 self.assertEqual((await client.get(f"/api/organisations/{other_org}/crop-profiles", headers=owner)).status_code, 404)
                 invalid_range = await client.post(path, headers=owner, json={

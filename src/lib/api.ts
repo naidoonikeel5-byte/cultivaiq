@@ -125,6 +125,17 @@ export type CropProfileRecord = {
   reviewer: string;
   created_at: string;
   actor_id: string;
+  reviews: CropProfileReviewRecord[];
+};
+
+export type CropProfileReviewRecord = {
+  id: string;
+  profile_id: string;
+  outcome: 'linked_reference'|'permission_claim_recorded'|'not_cleared'|'unsuitable';
+  notes: string;
+  reviewer_account_id: string;
+  reviewer_email: string;
+  created_at: string;
 };
 
 export type NasaPowerClimate = {
@@ -148,9 +159,15 @@ export const cultivaApi = {
     return request<CropProfileRecord[]>(`/api/organisations/${encodeURIComponent(organisationId)}/crop-profiles`, token);
   },
 
-  async createCropProfile(token: string, organisationId: string, profile: Omit<CropProfileRecord, 'id'|'created_at'|'actor_id'>): Promise<CropProfileRecord> {
+  async createCropProfile(token: string, organisationId: string, profile: Omit<CropProfileRecord, 'id'|'created_at'|'actor_id'|'reviews'>): Promise<CropProfileRecord> {
     return request<CropProfileRecord>(`/api/organisations/${encodeURIComponent(organisationId)}/crop-profiles`, token, {
       method: 'POST', body: JSON.stringify(profile),
+    });
+  },
+
+  async reviewCropProfile(token:string,organisationId:string,profileId:string,review:{outcome:CropProfileReviewRecord['outcome'];notes:string}):Promise<CropProfileReviewRecord>{
+    return request<CropProfileReviewRecord>(`/api/organisations/${encodeURIComponent(organisationId)}/crop-profiles/${encodeURIComponent(profileId)}/reviews`,token,{
+      method:'POST',body:JSON.stringify(review),
     });
   },
 

@@ -145,6 +145,25 @@ CREATE TABLE IF NOT EXISTS crop_profiles (
 );
 CREATE INDEX IF NOT EXISTS crop_profiles_tenant_created
     ON crop_profiles(organisation_id, created_at DESC, id);
+CREATE TABLE IF NOT EXISTS crop_profile_reviews (
+    id TEXT PRIMARY KEY,
+    organisation_id TEXT NOT NULL REFERENCES organisations(id),
+    profile_id TEXT NOT NULL REFERENCES crop_profiles(id),
+    reviewer_account_id TEXT NOT NULL REFERENCES accounts(id),
+    outcome TEXT NOT NULL CHECK (outcome IN ('linked_reference', 'permission_claim_recorded', 'not_cleared', 'unsuitable')),
+    notes TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS crop_profile_reviews_tenant_profile
+    ON crop_profile_reviews(organisation_id, profile_id, created_at, id);
+CREATE TRIGGER IF NOT EXISTS crop_profile_reviews_no_update
+BEFORE UPDATE ON crop_profile_reviews BEGIN
+    SELECT RAISE(ABORT, 'crop profile reviews are append-only');
+END;
+CREATE TRIGGER IF NOT EXISTS crop_profile_reviews_no_delete
+BEFORE DELETE ON crop_profile_reviews BEGIN
+    SELECT RAISE(ABORT, 'crop profile reviews are append-only');
+END;
 """
 
 
@@ -335,7 +354,7 @@ class CropProfileCreate(BaseModel):
     thresholds: CropThresholds
     sources: list[CropSource] = Field(min_length=1, max_length=10)
     status: str = Field(default="draft", pattern=r"^(draft|review_requested)$")
-    reviewer: Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=120)]
+    reviewer: Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=120)] = "Not assigned"
 
     @model_validator(mode="after")
     def ordered_ranges(self):
@@ -354,6 +373,21 @@ class CropProfileRecord(CropProfileCreate):
     id: str
     created_at: str
     actor_id: str
+    reviews: list["CropProfileReviewRecord"] = Field(default_factory=list)
+
+
+class CropProfileReviewCreate(BaseModel):
+    model_config = {"extra": "forbid"}
+    outcome: str = Field(pattern=r"^(linked_reference|permission_claim_recorded|not_cleared|unsuitable)$")
+    notes: Annotated[str, StringConstraints(strip_whitespace=True, min_length=10, max_length=2000)]
+
+
+class CropProfileReviewRecord(CropProfileReviewCreate):
+    id: str
+    profile_id: str
+    reviewer_account_id: str
+    reviewer_email: EmailStr
+    created_at: str
 
 
 class NasaPowerQuery(BaseModel):
@@ -434,7 +468,7 @@ def valid_timestamp(value: str) -> str:
 def migrate_database(db: sqlite3.Connection) -> None:
     """Apply additive local SQLite migrations."""
     version = db.execute("PRAGMA user_version").fetchone()[0]
-    if version > 4:
+    if version > 5:
         raise RuntimeError(f"Database schema version {version} is newer than this application")
     columns = {row["name"] for row in db.execute("PRAGMA table_info(passport_events)")}
     if "idempotency_key" not in columns:
@@ -446,7 +480,7 @@ def migrate_database(db: sqlite3.Connection) -> None:
             """CREATE UNIQUE INDEX IF NOT EXISTS passport_events_idempotency
                ON passport_events(organisation_id, passport_id, idempotency_key)"""
         )
-    db.execute("PRAGMA user_version = 4")
+    db.execute("PRAGMA user_version = 5")
 
 
 def create_app(database: Path) -> FastAPI:
@@ -583,7 +617,19 @@ def create_app(database: Path) -> FastAPI:
                    FROM crop_profiles WHERE organisation_id = ? ORDER BY created_at DESC, id""",
                 (organisation_id,),
             ).fetchall()
-        return [{**dict(row), "thresholds": json.loads(row["thresholds"]), "sources": json.loads(row["sources"])} for row in rows]
+            reviews = db.execute(
+                """SELECT r.id, r.profile_id, r.outcome, r.notes, r.reviewer_account_id,
+                          a.email AS reviewer_email, r.created_at
+                   FROM crop_profile_reviews r JOIN accounts a ON a.id = r.reviewer_account_id
+                   WHERE r.organisation_id = ? ORDER BY r.created_at, r.id""",
+                (organisation_id,),
+            ).fetchall()
+        by_profile: dict[str, list[dict]] = {}
+        for review in reviews:
+            by_profile.setdefault(review["profile_id"], []).append(dict(review))
+        return [{**dict(row), "thresholds": json.loads(row["thresholds"]),
+                 "sources": json.loads(row["sources"]), "reviews": by_profile.get(row["id"], [])}
+                for row in rows]
 
     @app.post("/api/organisations/{organisation_id}/climate/nasa-power/daily")
     def nasa_power_daily(
@@ -631,7 +677,44 @@ def create_app(database: Path) -> FastAPI:
             **{key: value for key, value in record.items() if key != "organisation_id"},
             "thresholds": payload.thresholds.model_dump(),
             "sources": [source.model_dump() for source in payload.sources],
+            "reviews": [],
         }
+
+    @app.post(
+        "/api/organisations/{organisation_id}/crop-profiles/{profile_id}/reviews",
+        response_model=CropProfileReviewRecord,
+        status_code=201,
+    )
+    def review_crop_profile(
+        organisation_id: str,
+        profile_id: str,
+        payload: CropProfileReviewCreate,
+        session: Annotated[sqlite3.Row, Depends(current_session)],
+    ):
+        review = {
+            "id": str(uuid4()), "organisation_id": organisation_id, "profile_id": profile_id,
+            "reviewer_account_id": session["account_id"], **payload.model_dump(),
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        }
+        with connect() as db:
+            membership(db, session["account_id"], organisation_id)
+            exists = db.execute(
+                "SELECT 1 FROM crop_profiles WHERE id = ? AND organisation_id = ?",
+                (profile_id, organisation_id),
+            ).fetchone()
+            if exists is None:
+                raise HTTPException(404, "Crop profile not found")
+            db.execute(
+                """INSERT INTO crop_profile_reviews
+                   (id, organisation_id, profile_id, reviewer_account_id, outcome, notes, created_at)
+                   VALUES (:id, :organisation_id, :profile_id, :reviewer_account_id, :outcome, :notes, :created_at)""",
+                review,
+            )
+            reviewer_email = db.execute(
+                "SELECT email FROM accounts WHERE id = ?", (session["account_id"],)
+            ).fetchone()["email"]
+        return {**{key: value for key, value in review.items() if key != "organisation_id"},
+                "reviewer_email": reviewer_email}
 
     @app.get("/api/organisations/{organisation_id}/devices", response_model=list[DeviceRecord])
     def list_devices(organisation_id: str, session: Annotated[sqlite3.Row, Depends(current_session)]):

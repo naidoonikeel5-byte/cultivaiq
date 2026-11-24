@@ -30,4 +30,6 @@ Schema version 3 adds an organisation-scoped device registry with a unique exter
 
 Schema version 4 adds versioned, organisation-scoped tomato crop profile drafts. Each record captures variety, growth stage, growing environment, optional temperature/humidity/substrate-moisture/EC ranges, source provenance, review owner and draft/review-requested state. A review-requested state does not send a notification or establish qualified approval. Draft thresholds are not connected to rule evaluation.
 
+Schema version 5 adds organisation- and profile-scoped append-only source review events. Each records an outcome, reviewer account/email resolved from the authenticated session, notes and timestamp. Database triggers reject update/delete. The outcomes represent an internal account's record only: account identity does not verify agronomy qualifications or source permissions. Even a permission claim is explicitly unverified. Events are source/provenance review records and do not approve agronomic thresholds or activate rules.
+
 Weather queries are not stored in the database. The NASA POWER proxy requires organisation membership, validates coordinates and limits date ranges to 31 past days. It accepts the requested coordinates and dates in a POST body, sends them only to NASA POWER, returns provider metadata and normalizes provider fill values to `null`.
