@@ -1,8 +1,8 @@
 import { advanceDecision, decisionDate, inspectionActions, newDecision, type DecisionEvent } from './lib/decision';
 import { DecisionFollowUp, FarmMemory } from './decision-workspace';
-import { cultivaApi, type MemoryEntry } from './lib/api';
+import { cultivaApi, type InvestigationRecord, type MemoryEntry, type ReadingRecord } from './lib/api';
 import ownership from '../OWNERSHIP.md?raw';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Activity, AlertTriangle, ArrowDownRight, ArrowRight, ArrowUpRight, Bell, Check, ChevronDown, CircleHelp, CloudSun, Cpu, Droplets, Gauge, Leaf, Menu, Microscope, MoreHorizontal, Network, Plus, Search, Shield, ShieldCheck, Sprout, Thermometer, Waves, X } from 'lucide-react';
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { assessReadings, chainReaction, compareScenarios, demoCases, demoDecisions, initialReadings, type CaseItem, type Decision, type Reading } from './lib/engine';
@@ -21,6 +21,7 @@ function App(){
  const [memoryLoading, setMemoryLoading] = useState(false);
  const [memoryError, setMemoryError] = useState('');
  const [memoryQuery, setMemoryQuery] = useState('');
+ const [syncError, setSyncError] = useState('');
  const [apiForm, setApiForm] = useState({email:'',password:'',organisation:''});
  const [page,setPage]=useState<Page>('Command Centre'); const [cases,setCases]=useState<CaseItem[]>(()=>loadState('ciq_cases',demoCases)); const [decisions,setDecisions]=useState<Decision[]>(()=>loadState('ciq_decisions',demoDecisions)); const [readings,setReadings]=useState<Reading[]>(()=>loadState('ciq_readings',initialReadings)); const [selected,setSelected]=useState<string>(cases[0]?.id||''); const [modal,setModal]=useState<'scenario'|'decision'|null>(null); const [mobile,setMobile]=useState(false); const [notice,setNotice]=useState(''); const [futureScenario,setFutureScenario]=useState('');
  useEffect(() => {
@@ -39,8 +40,19 @@ function App(){
     setOrganisationId(selectedOrganisation);
     sessionStorage.setItem('ciq_organisation', selectedOrganisation);
     if (selectedOrganisation) {
-     const [records, memory] = await Promise.all([cultivaApi.listPassports(apiToken, selectedOrganisation), cultivaApi.listMemory(apiToken, selectedOrganisation)]);
+     const [records, memory, serverReadings, serverCases] = await Promise.all([
+      cultivaApi.listPassports(apiToken, selectedOrganisation),
+      cultivaApi.listMemory(apiToken, selectedOrganisation),
+      cultivaApi.listReadings(apiToken, selectedOrganisation),
+      cultivaApi.listInvestigations(apiToken, selectedOrganisation),
+     ]);
      setMemoryEntries(memory);
+     if (!cancelled) {
+      setReadings(mapReadings(serverReadings));
+      setCases(mapCases(serverCases));
+      setSelected(serverCases[0]?.id || '');
+      setSyncError('');
+     }
      if (!cancelled) setDecisions(previous => {
       const demo = previous.filter(item => !item.context);
       return [...records, ...demo];
@@ -69,7 +81,38 @@ function App(){
  useEffect(()=>{localStorage.setItem('ciq_cases',JSON.stringify(cases));},[cases]); useEffect(()=>{localStorage.setItem('ciq_decisions',JSON.stringify(decisions));},[decisions]); useEffect(()=>{localStorage.setItem('ciq_readings',JSON.stringify(readings));},[readings]);
  const activeCase=cases.find(c=>c.id===selected)||cases[0];
  const flash=(s:string)=>{setNotice(s);window.setTimeout(()=>setNotice(''),2800)};
- const simulate=()=>{const bumped=readings.map((r,i)=>({...r,temp:Math.max(24,Math.min(34,r.temp+(i===0?0.4:(Math.random()-.55)*1.1))),moisture:Math.max(25,Math.min(70,r.moisture+(i===0?-1:(Math.random()-.5)*3)))}));setReadings(bumped);const bySignal = new Map(cases.map(c => [`${c.zone}:${c.title}`, c])); for (const item of assessReadings(bumped)) { const key = `${item.zone}:${item.title}`; const previous = bySignal.get(key); bySignal.set(key, previous ? { ...item, id: previous.id } : item); } const fresh = [...bySignal.values()];setCases(fresh);if(fresh.length)setSelected(fresh[0].id);flash('Demo sensor readings refreshed');};
+ const simulate = async () => {
+  const bumped = readings.map((reading, index) => ({
+   ...reading,
+   temp: Math.max(24, Math.min(34, reading.temp + (index === 0 ? 0.4 : (Math.random() - 0.55) * 1.1))),
+   moisture: Math.max(25, Math.min(70, reading.moisture + (index === 0 ? -1 : (Math.random() - 0.5) * 3))),
+  }));
+  const now = new Date().toISOString();
+  const bySignal = new Map(cases.map(item => [`${item.zone}:${item.title}`, item]));
+  for (const item of assessReadings(bumped)) {
+   const key = `${item.zone}:${item.title}`;
+   const previous = bySignal.get(key);
+   bySignal.set(key, previous ? { ...item, id: previous.id } : item);
+  }
+  const updatedCases = [...bySignal.values()];
+  if (apiToken && organisationId) {
+   try {
+    await Promise.all([
+     ...bumped.map(reading => cultivaApi.saveReading(apiToken, organisationId, reading, now)),
+     ...updatedCases.map(item => cultivaApi.saveInvestigation(apiToken, organisationId, item, now)),
+    ]);
+    setSyncError('');
+   } catch (error) {
+    setSyncError(error instanceof Error ? error.message : 'Could not save farm data.');
+    flash('Farm data could not be synced. Local demo values remain visible.');
+    return;
+   }
+  }
+  setReadings(bumped);
+  setCases(updatedCases);
+  if (updatedCases.length) setSelected(updatedCases[0].id);
+  flash(apiToken && organisationId ? 'Demo readings and investigations saved' : 'Demo sensor readings refreshed');
+ };
  const createDecision = async (caseItem: CaseItem, action: string) => {
   const decision = newDecision(caseItem, action, `DP-${crypto.randomUUID()}`, new Date().toISOString());
   if (!decision) {
@@ -115,16 +158,22 @@ function App(){
  return <div className="app-shell">
   <aside className={`sidebar ${mobile?'open':''}`}><div className="brand"><div className="brand-mark"><Sprout size={21}/><span/></div><div><b>Cultiva<span>IQ</span></b><small>FARM INTELLIGENCE</small></div><button className="mobile-close" onClick={()=>setMobile(false)}><X size={17}/></button></div><div className="api-account"><strong>Personal workspace</strong>
   <label>API token<input type="password" autoComplete="off" value={apiForm.password && !apiToken ? apiForm.password : apiToken ? 'Connected' : ''} placeholder="Paste API token" onChange={event=>{const token=event.target.value;setApiForm({...apiForm,password:token});}} /></label>
-  {!apiToken ? <div className="api-auth-fields"><label>Email<input type="email" autoComplete="username" value={apiForm.email} onChange={event=>setApiForm({...apiForm,email:event.target.value})}/></label><label>Organisation name for new account<input value={apiForm.organisation} onChange={event=>setApiForm({...apiForm,organisation:event.target.value})}/></label><button className="button secondary small" onClick={async()=>{try{const base=import.meta.env.VITE_API_BASE_URL?.replace(/\/$/,'');const response=await fetch(`${base}/api/login`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:apiForm.email,password:apiForm.password})});if(!response.ok)throw new Error('Sign in failed. Check your details.');const data=await response.json();setApiToken(data.access_token);sessionStorage.setItem('ciq_api_token',data.access_token);setApiForm({...apiForm,password:''});}catch(error){setApiStatus(error instanceof Error?error.message:'Sign in failed.');}}}>Sign in</button><button className="button secondary small" onClick={async()=>{try{const base=import.meta.env.VITE_API_BASE_URL?.replace(/\/$/,'');const response=await fetch(`${base}/api/register`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:apiForm.email,password:apiForm.password,organisation:apiForm.organisation})});if(!response.ok)throw new Error('Registration failed. Use a valid email, 12+ character password and organisation name.');const data=await response.json();setApiToken(data.access_token);sessionStorage.setItem('ciq_api_token',data.access_token);setApiForm({...apiForm,password:''});}catch(error){setApiStatus(error instanceof Error?error.message:'Registration failed.');}}}>Create account</button></div> : <><label>Organisation<select value={organisationId} onChange={event=>{setOrganisationId(event.target.value);sessionStorage.setItem('ciq_organisation',event.target.value);Promise.all([cultivaApi.listPassports(apiToken,event.target.value),cultivaApi.listMemory(apiToken,event.target.value)]).then(([records,memory])=>{setDecisions(previous=>[...records,...previous.filter(item=>!item.context)]);setMemoryEntries(memory);}).catch(error=>setApiStatus(error.message));}}>{organisations.map(item=><option value={item.id} key={item.id}>{item.name} · {item.role}</option>)}</select></label><button className="button secondary small" onClick={async()=>{try{await fetch(`${import.meta.env.VITE_API_BASE_URL?.replace(/\/$/,'')}/api/logout`,{method:'POST',headers:{Authorization:`Bearer ${apiToken}`}});}finally{sessionStorage.removeItem('ciq_api_token');sessionStorage.removeItem('ciq_organisation');setApiToken('');setOrganisationId('');setMemoryEntries(undefined);setApiStatus('Signed out');}}}>Sign out</button></>}
+  {!apiToken ? <div className="api-auth-fields"><label>Email<input type="email" autoComplete="username" value={apiForm.email} onChange={event=>setApiForm({...apiForm,email:event.target.value})}/></label><label>Organisation name for new account<input value={apiForm.organisation} onChange={event=>setApiForm({...apiForm,organisation:event.target.value})}/></label><button className="button secondary small" onClick={async()=>{try{const base=import.meta.env.VITE_API_BASE_URL?.replace(/\/$/,'');const response=await fetch(`${base}/api/login`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:apiForm.email,password:apiForm.password})});if(!response.ok)throw new Error('Sign in failed. Check your details.');const data=await response.json();setApiToken(data.access_token);sessionStorage.setItem('ciq_api_token',data.access_token);setApiForm({...apiForm,password:''});}catch(error){setApiStatus(error instanceof Error?error.message:'Sign in failed.');}}}>Sign in</button><button className="button secondary small" onClick={async()=>{try{const base=import.meta.env.VITE_API_BASE_URL?.replace(/\/$/,'');const response=await fetch(`${base}/api/register`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:apiForm.email,password:apiForm.password,organisation:apiForm.organisation})});if(!response.ok)throw new Error('Registration failed. Use a valid email, 12+ character password and organisation name.');const data=await response.json();setApiToken(data.access_token);sessionStorage.setItem('ciq_api_token',data.access_token);setApiForm({...apiForm,password:''});}catch(error){setApiStatus(error instanceof Error?error.message:'Registration failed.');}}}>Create account</button></div> : <><label>Organisation<select value={organisationId} onChange={event=>{setOrganisationId(event.target.value);sessionStorage.setItem('ciq_organisation',event.target.value);Promise.all([
+cultivaApi.listPassports(apiToken,event.target.value), cultivaApi.listMemory(apiToken,event.target.value),
+cultivaApi.listReadings(apiToken,event.target.value), cultivaApi.listInvestigations(apiToken,event.target.value),
+]).then(([records,memory,samples,investigations])=>{
+setDecisions(previous=>[...records,...previous.filter(item=>!item.context)]);setMemoryEntries(memory);
+setReadings(mapReadings(samples));setCases(mapCases(investigations));setSelected(investigations[0]?.id||'');setSyncError('');
+}).catch(error=>setApiStatus(error.message));}}>{organisations.map(item=><option value={item.id} key={item.id}>{item.name} · {item.role}</option>)}</select></label><button className="button secondary small" onClick={async()=>{try{await fetch(`${import.meta.env.VITE_API_BASE_URL?.replace(/\/$/,'')}/api/logout`,{method:'POST',headers:{Authorization:`Bearer ${apiToken}`}});}finally{sessionStorage.removeItem('ciq_api_token');sessionStorage.removeItem('ciq_organisation');setApiToken('');setOrganisationId('');setMemoryEntries(undefined);setApiStatus('Signed out');}}}>Sign out</button></>}
   <small role="status">{apiStatus || (apiToken ? 'Server stored DecisionPassports' : 'Demo mode · sign in to sync DecisionPassports')}</small></div>
   <div className="farm-select"><div className="farm-avatar">CR</div><div><strong>CultivaIQ Research Farm</strong><small>DEMONSTRATION ENVIRONMENT</small></div><ChevronDown size={15}/></div><div className="nav-list">{nav.map(g=><section key={g.group}><p className="nav-label">{g.group}</p>{g.items.map(item=>{const Icon=iconFor[item];return <button key={item} className={`nav-item ${page===item?'active':''}`} onClick={()=>{setPage(item);setMobile(false)}}><Icon size={17}/><span>{item}</span>{item==='RootTrace'&&<em>{cases.length}</em>}</button>})}</section>)}</div><div className="sidebar-bottom"><div className="connection"><span className="pulse"/><div><b>Demo environment</b><small>Simulated farm data</small></div><CircleHelp size={15}/></div><button className="user-profile"><div className="user-avatar">NN</div><div><b>Nikeel Naidoo</b><small>Farm owner</small></div><MoreHorizontal size={18}/></button></div></aside>
   {mobile&&<div className="scrim" onClick={()=>setMobile(false)}/>}
   <main className="main"><header className="topbar"><button className="menu-btn" onClick={()=>setMobile(true)}><Menu size={19}/></button><div className="crumb">CultivaIQ <span>/</span> {page==='RootTrace'?'RootTrace Investigations':page}</div><div className="top-actions"><div className="live-pill"><span/> DEMO MODE</div><button className="icon-button" onClick={()=>flash('No new alerts')}><Bell size={18}/><i/></button><div className="top-date">MON, 23 NOV 2026</div></div></header><div className="content">
    <div className="page-heading"><div><div className="eyebrow">MONDAY, 23 NOVEMBER 2026 <span>·</span> CULTIVAIQ RESEARCH FARM</div><h1>{headingFor(page)}</h1><p>{subheadingFor(page)}</p></div><div className="heading-actions"><button className="button secondary" onClick={()=>setModal('scenario')}><Activity size={16}/> Run a scenario</button><button className="button primary" onClick={simulate}><Activity size={16}/> Refresh demo data</button></div></div>
-   {page==='Command Centre'&&<CommandCentre readings={readings} cases={cases} decisions={decisions} onSelect={id=>{setSelected(id);setPage('RootTrace')}} onDecision={()=>setPage('DecisionPassport')} onScenario={()=>setModal('scenario')} />}
+   {page==='Command Centre'&&<>{syncError&&<div className="note-box" role="alert">{syncError}</div>}<CommandCentre readings={readings} cases={cases} decisions={decisions} onSelect={id=>{setSelected(id);setPage('RootTrace')}} onDecision={()=>setPage('DecisionPassport')} onScenario={()=>setModal('scenario')} /></>}
    {page==='RootTrace'&&<RootTrace cases={cases} activeCase={activeCase} decisions={decisions} onSelect={setSelected} onNew={()=>setModal('decision')}/>}
    {page==='FutureSight'&&<FutureSight activeCase={activeCase} onDecision={()=>setModal('decision')} selectedScenario={futureScenario}/>}
-   {page==='Live Sensors'&&<Sensors readings={readings} onRefresh={simulate}/>}
+   {page==='Live Sensors'&&<>{syncError&&<div className="note-box" role="alert">{syncError}</div>}<Sensors readings={readings} onRefresh={()=>void simulate()}/></>}
    {page==='DecisionPassport'&&<Passports decisions={decisions} onEvent={recordEvent}/>}
    {page==='Farm Digital Twin'&&<Twin readings={readings} onSelect={id=>{setSelected(id);setPage('RootTrace')}}/>}
    {(page==='FarmDNA'||page==='FarmShield'||page==='FarmFinance')&&<Coming page={page}/>}
@@ -134,6 +183,17 @@ function App(){
   </div></main>
   {modal&&<Modal type={modal} activeCase={activeCase} onClose={()=>setModal(null)} onDecision={createDecision} onRunScenario={s=>{setFutureScenario(s);setModal(null);setPage('FutureSight');flash(`${s} scenario prepared with illustrative assumptions`)}}/>}{notice&&<div className="toast" role="status"><Check size={16}/>{notice}</div>}
  </div>
+}
+function mapReadings(records: ReadingRecord[]): Reading[] {
+ const latest = new Map<string, Reading>();
+ for (const record of [...records].reverse()) {
+  const status = record.quality === 'suspect' ? 'Watch' : record.temperature >= 30 && record.moisture < 40 ? 'Critical' : record.humidity >= 82 ? 'Watch' : 'Stable';
+  latest.set(record.zone, {zone:record.zone,temp:record.temperature,humidity:record.humidity,moisture:record.moisture,ec:record.ec,status});
+ }
+ return [...latest.values()];
+}
+function mapCases(records: InvestigationRecord[]): CaseItem[] {
+ return records.map(({id,title,zone,severity,status,evidence,hypothesis,confidence})=>({id,title,zone,severity,status,evidence,hypothesis,confidence}));
 }
 function headingFor(p:Page){return p==='RootTrace'?'RootTrace Investigations':p==='FutureSight'?'FutureSight Simulator':p==='FarmFinance'?'FarmFinance':p==='Farm Digital Twin'?'Farm Digital Twin':p==='FarmDNA'?'FarmDNA':p==='FarmShield'?'FarmShield Risk Centre':p==='Farm Memory'?'Farm Memory':p==='Live Sensors'?'Live Sensor Monitoring':p==='DecisionPassport'?'DecisionPassport Explorer':p}
 function subheadingFor(p:Page){const m:Record<Page,string>={'Command Centre':'See what needs attention across your farm today.','RootTrace':'Investigate signals with evidence, competing explanations and farmer checks.','FutureSight':'Compare possible actions and the assumptions behind each scenario.','Live Sensors':'Review simulated sensor health, readings and recent trends.','DecisionPassport':'Review recommendations, approvals and recorded outcomes.','Farm Digital Twin':'Explore zones, simulated devices and active investigations.','FarmDNA':'A farm specific baseline is being established from verified outcomes.','FarmShield':'Prepare for operational and climate risks with clear response plans.','FarmFinance':'Illustrative cost and exposure views, pending real farm data.','Farm Memory':'A record of observed conditions, decisions and outcomes.','About CultivaIQ':'See the future. Protect the harvest.'};return m[p]}

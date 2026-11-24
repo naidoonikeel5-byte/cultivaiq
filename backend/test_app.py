@@ -153,7 +153,73 @@ class IdentityTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(db.execute(
                         "SELECT idempotency_key FROM passport_events WHERE id = 'event-1'"
                     ).fetchone()[0], "event-1")
-                    self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 1)
+                    self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 2)
+
+    async def test_readings_and_investigations_are_validated_and_tenant_scoped(self):
+        with tempfile.TemporaryDirectory() as directory:
+            async with test_client(Path(directory) / "identity.db") as client:
+                async def register(email, name):
+                    response = await client.post("/api/register", json={
+                        "email": email, "password": "a strong passphrase 123", "organisation": name,
+                    })
+                    token = response.json()["access_token"]
+                    headers = {"Authorization": f"Bearer {token}"}
+                    organisation_id = (await client.get("/api/organisations", headers=headers)).json()[0]["id"]
+                    return headers, organisation_id
+
+                owner, organisation_id = await register("sensor@example.org", "Research Farm")
+                other, other_org = await register("other-sensor@example.org", "Other Farm")
+                reading = {
+                    "zone": "GH-01 North", "temperature": 31.2, "humidity": 75,
+                    "moisture": 35, "ec": 2.2, "quality": "valid", "source": "simulated",
+                    "observed_at": "2026-11-24T08:00:00Z",
+                }
+                saved = await client.post(
+                    f"/api/organisations/{organisation_id}/readings", headers=owner, json=reading,
+                )
+                self.assertEqual(saved.status_code, 201, saved.text)
+                self.assertTrue(saved.json()["actor_id"])
+                listed = await client.get(f"/api/organisations/{organisation_id}/readings", headers=owner)
+                self.assertEqual(len(listed.json()), 1)
+                self.assertEqual(listed.json()[0]["zone"], reading["zone"])
+                invalid = await client.post(
+                    f"/api/organisations/{organisation_id}/readings", headers=owner,
+                    json={**reading, "temperature": 999},
+                )
+                self.assertEqual(invalid.status_code, 422)
+                self.assertEqual((await client.get(
+                    f"/api/organisations/{other_org}/readings", headers=owner,
+                )).status_code, 404)
+                self.assertEqual((await client.get(
+                    f"/api/organisations/{organisation_id}/readings", headers=other,
+                )).status_code, 404)
+
+                investigation = {
+                    "id": "RT-case-1", "zone": "GH-01 North", "title": "Elevated heat and low moisture",
+                    "severity": "High", "status": "Evidence review",
+                    "evidence": ["Temperature 31.2°C (simulated sensor)", "Moisture 35% (simulated sensor)"],
+                    "hypothesis": "Heat stress is plausible. Verify before intervention.",
+                    "confidence": 62, "ruleset": "demo-tomato-rules-v1",
+                    "created_at": "2026-11-24T08:01:00Z", "updated_at": "2026-11-24T08:01:00Z",
+                }
+                saved_case = await client.put(
+                    f"/api/organisations/{organisation_id}/investigations/RT-case-1",
+                    headers=owner, json=investigation,
+                )
+                self.assertEqual(saved_case.status_code, 200, saved_case.text)
+                self.assertEqual(saved_case.json()["evidence"], investigation["evidence"])
+                own_cases = await client.get(
+                    f"/api/organisations/{organisation_id}/investigations", headers=owner,
+                )
+                self.assertEqual(len(own_cases.json()), 1)
+                self.assertEqual((await client.get(
+                    f"/api/organisations/{organisation_id}/investigations", headers=other,
+                )).status_code, 404)
+                mismatch = await client.put(
+                    f"/api/organisations/{organisation_id}/investigations/RT-other",
+                    headers=owner, json=investigation,
+                )
+                self.assertEqual(mismatch.status_code, 422)
 
     async def test_registration_sessions_and_organisation_isolation(self):
         with tempfile.TemporaryDirectory() as directory:

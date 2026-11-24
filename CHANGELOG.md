@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Added organisation-scoped sensor reading and investigation snapshot APIs with validated demo data.
+- Connected configured clients to load and sync simulated readings and RootTrace investigations.
+
 - Added tenant-scoped Farm Memory search and paginated outcome queries.
 
 - Added tenant-scoped DecisionPassport storage, append-only lifecycle events and frontend API synchronization.

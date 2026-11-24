@@ -1,4 +1,4 @@
-import type { Decision } from './engine';
+import type { CaseItem, Decision, Reading } from './engine';
 import type { DecisionEvent } from './decision';
 
 type ApiPassport = {
@@ -81,7 +81,69 @@ function eventKey(id: string, event: DecisionEvent): string {
   return `evt-${id}-${event.kind}-${encodeURIComponent(identity)}`.slice(0, 100);
 }
 
+export type ReadingRecord = {
+  id: string;
+  zone: string;
+  temperature: number;
+  humidity: number;
+  moisture: number;
+  ec: number;
+  quality: 'valid' | 'suspect';
+  source: 'simulated';
+  observed_at: string;
+  actor_id: string;
+};
+
+export type InvestigationRecord = CaseItem & {
+  ruleset: string;
+  created_at: string;
+  updated_at: string;
+  actor_id: string;
+};
+
 export const cultivaApi = {
+  async listReadings(token: string, organisationId: string): Promise<ReadingRecord[]> {
+    return request<ReadingRecord[]>(
+      `/api/organisations/${encodeURIComponent(organisationId)}/readings?limit=100`, token,
+    );
+  },
+
+  async saveReading(token: string, organisationId: string, reading: Reading, observedAt: string): Promise<ReadingRecord> {
+    return request<ReadingRecord>(
+      `/api/organisations/${encodeURIComponent(organisationId)}/readings`, token,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          zone: reading.zone, temperature: reading.temp, humidity: reading.humidity,
+          moisture: reading.moisture, ec: reading.ec, quality: 'valid',
+          source: 'simulated', observed_at: observedAt,
+        }),
+      },
+    );
+  },
+
+  async listInvestigations(token: string, organisationId: string): Promise<InvestigationRecord[]> {
+    return request<InvestigationRecord[]>(
+      `/api/organisations/${encodeURIComponent(organisationId)}/investigations`, token,
+    );
+  },
+
+  async saveInvestigation(token: string, organisationId: string, investigation: CaseItem, createdAt: string): Promise<InvestigationRecord> {
+    return request<InvestigationRecord>(
+      `/api/organisations/${encodeURIComponent(organisationId)}/investigations/${encodeURIComponent(investigation.id)}`,
+      token,
+      {
+        method: 'PUT',
+        body: JSON.stringify({
+          ...investigation,
+          ruleset: 'demo-tomato-rules-v1',
+          created_at: createdAt,
+          updated_at: new Date().toISOString(),
+        }),
+      },
+    );
+  },
+
   async listPassports(token: string, organisationId: string): Promise<Decision[]> {
     const items = await request<ApiPassport[]>(
       `/api/organisations/${encodeURIComponent(organisationId)}/passports`, token,

@@ -78,6 +78,39 @@ CREATE TABLE IF NOT EXISTS passport_events (
 );
 CREATE INDEX IF NOT EXISTS passport_events_tenant_record
     ON passport_events(organisation_id, passport_id, created_at, id);
+CREATE TABLE IF NOT EXISTS readings (
+    id TEXT PRIMARY KEY,
+    organisation_id TEXT NOT NULL REFERENCES organisations(id),
+    zone TEXT NOT NULL,
+    temperature REAL NOT NULL,
+    humidity REAL NOT NULL,
+    moisture REAL NOT NULL,
+    ec REAL NOT NULL,
+    quality TEXT NOT NULL CHECK (quality IN ('valid', 'suspect')),
+    source TEXT NOT NULL,
+    observed_at TEXT NOT NULL,
+    actor_id TEXT NOT NULL REFERENCES accounts(id)
+);
+CREATE INDEX IF NOT EXISTS readings_tenant_time
+    ON readings(organisation_id, observed_at DESC, id);
+CREATE TABLE IF NOT EXISTS investigations (
+    id TEXT PRIMARY KEY,
+    organisation_id TEXT NOT NULL REFERENCES organisations(id),
+    zone TEXT NOT NULL,
+    title TEXT NOT NULL,
+    severity TEXT NOT NULL CHECK (severity IN ('High', 'Medium')),
+    status TEXT NOT NULL,
+    evidence TEXT NOT NULL,
+    hypothesis TEXT NOT NULL,
+    confidence INTEGER NOT NULL CHECK (confidence BETWEEN 0 AND 100),
+    ruleset TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    actor_id TEXT NOT NULL REFERENCES accounts(id),
+    UNIQUE (organisation_id, zone, title)
+);
+CREATE INDEX IF NOT EXISTS investigations_tenant_updated
+    ON investigations(organisation_id, updated_at DESC, id);
 """
 
 
@@ -163,6 +196,52 @@ class FarmMemoryEntry(BaseModel):
     actor_id: str
 
 
+class ReadingCreate(BaseModel):
+    model_config = {"extra": "forbid"}
+    zone: Annotated[str, StringConstraints(min_length=1, max_length=120)]
+    temperature: float = Field(ge=-20, le=80)
+    humidity: float = Field(ge=0, le=100)
+    moisture: float = Field(ge=0, le=100)
+    ec: float = Field(ge=0, le=20)
+    quality: str = Field(default="valid", pattern=r"^(valid|suspect)$")
+    source: str = Field(default="simulated", pattern=r"^simulated$")
+    observed_at: str
+
+    @field_validator("observed_at")
+    @classmethod
+    def valid_observed_at(cls, value: str) -> str:
+        return valid_timestamp(value)
+
+
+class ReadingRecord(ReadingCreate):
+    id: str
+    actor_id: str
+
+
+class InvestigationSnapshot(BaseModel):
+    model_config = {"extra": "forbid"}
+    id: Annotated[str, StringConstraints(min_length=1, max_length=100)]
+    zone: Annotated[str, StringConstraints(min_length=1, max_length=120)]
+    title: Annotated[str, StringConstraints(min_length=1, max_length=200)]
+    severity: str = Field(pattern=r"^(High|Medium)$")
+    status: Annotated[str, StringConstraints(min_length=1, max_length=100)]
+    evidence: list[Annotated[str, StringConstraints(min_length=1, max_length=500)]] = Field(max_length=30)
+    hypothesis: Annotated[str, StringConstraints(min_length=1, max_length=1000)]
+    confidence: int = Field(ge=0, le=100)
+    ruleset: Annotated[str, StringConstraints(min_length=1, max_length=80)]
+    created_at: str
+    updated_at: str
+
+    @field_validator("created_at", "updated_at")
+    @classmethod
+    def valid_times(cls, value: str) -> str:
+        return valid_timestamp(value)
+
+
+class InvestigationRecord(InvestigationSnapshot):
+    actor_id: str
+
+
 def password_hash(password: SecretStr, salt: bytes) -> bytes:
     return hashlib.scrypt(
         password.get_secret_value().encode(), salt=salt, n=2**17, r=8, p=1,
@@ -187,7 +266,7 @@ def valid_timestamp(value: str) -> str:
 def migrate_database(db: sqlite3.Connection) -> None:
     """Apply additive local SQLite migrations."""
     version = db.execute("PRAGMA user_version").fetchone()[0]
-    if version > 1:
+    if version > 2:
         raise RuntimeError(f"Database schema version {version} is newer than this application")
     columns = {row["name"] for row in db.execute("PRAGMA table_info(passport_events)")}
     if "idempotency_key" not in columns:
@@ -199,7 +278,7 @@ def migrate_database(db: sqlite3.Connection) -> None:
             """CREATE UNIQUE INDEX IF NOT EXISTS passport_events_idempotency
                ON passport_events(organisation_id, passport_id, idempotency_key)"""
         )
-    db.execute("PRAGMA user_version = 1")
+    db.execute("PRAGMA user_version = 2")
 
 
 def create_app(database: Path) -> FastAPI:
@@ -346,6 +425,99 @@ def create_app(database: Path) -> FastAPI:
                 (organisation_id,),
             ).fetchall()
             return [passport_record(db, organisation_id, row["id"]) for row in ids]
+
+    @app.get("/api/organisations/{organisation_id}/readings", response_model=list[ReadingRecord])
+    def list_readings(
+        organisation_id: str,
+        session: Annotated[sqlite3.Row, Depends(current_session)],
+        limit: Annotated[int, Query(ge=1, le=500)] = 100,
+    ):
+        with connect() as db:
+            membership(db, session["account_id"], organisation_id)
+            rows = db.execute(
+                """SELECT id, organisation_id, zone, temperature, humidity, moisture, ec,
+                          quality, source, observed_at, actor_id
+                   FROM readings WHERE organisation_id = ?
+                   ORDER BY observed_at DESC, id LIMIT ?""",
+                (organisation_id, limit),
+            ).fetchall()
+        return [
+            {key: value for key, value in dict(row).items() if key != "organisation_id"}
+            for row in rows
+        ]
+
+    @app.post("/api/organisations/{organisation_id}/readings", response_model=ReadingRecord, status_code=201)
+    def create_reading(
+        organisation_id: str,
+        payload: ReadingCreate,
+        session: Annotated[sqlite3.Row, Depends(current_session)],
+    ):
+        with connect() as db:
+            membership(db, session["account_id"], organisation_id)
+            record = {
+                "id": str(uuid4()), "organisation_id": organisation_id, **payload.model_dump(),
+                "actor_id": session["account_id"],
+            }
+            db.execute(
+                """INSERT INTO readings
+                   (id, organisation_id, zone, temperature, humidity, moisture, ec, quality, source, observed_at, actor_id)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                tuple(record[key] for key in (
+                    "id", "organisation_id", "zone", "temperature", "humidity", "moisture",
+                    "ec", "quality", "source", "observed_at", "actor_id",
+                )),
+            )
+            return {key: value for key, value in record.items() if key != "organisation_id"}
+
+    @app.get("/api/organisations/{organisation_id}/investigations", response_model=list[InvestigationRecord])
+    def list_investigations(
+        organisation_id: str,
+        session: Annotated[sqlite3.Row, Depends(current_session)],
+    ):
+        with connect() as db:
+            membership(db, session["account_id"], organisation_id)
+            rows = db.execute(
+                """SELECT id, zone, title, severity, status, evidence, hypothesis, confidence,
+                          ruleset, created_at, updated_at, actor_id
+                   FROM investigations WHERE organisation_id = ?
+                   ORDER BY updated_at DESC, id""",
+                (organisation_id,),
+            ).fetchall()
+        return [{**dict(row), "evidence": json.loads(row["evidence"])} for row in rows]
+
+    @app.put("/api/organisations/{organisation_id}/investigations/{investigation_id}",
+             response_model=InvestigationRecord)
+    def save_investigation(
+        organisation_id: str,
+        investigation_id: str,
+        payload: InvestigationSnapshot,
+        session: Annotated[sqlite3.Row, Depends(current_session)],
+    ):
+        if payload.id != investigation_id:
+            raise HTTPException(422, "Investigation identifier does not match the request path")
+        with connect() as db:
+            membership(db, session["account_id"], organisation_id)
+            db.execute(
+                """INSERT INTO investigations
+                   (id, organisation_id, zone, title, severity, status, evidence, hypothesis,
+                    confidence, ruleset, created_at, updated_at, actor_id)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(organisation_id, zone, title) DO UPDATE SET
+                     severity=excluded.severity, status=excluded.status, evidence=excluded.evidence,
+                     hypothesis=excluded.hypothesis, confidence=excluded.confidence,
+                     ruleset=excluded.ruleset, updated_at=excluded.updated_at, actor_id=excluded.actor_id""",
+                (payload.id, organisation_id, payload.zone, payload.title, payload.severity,
+                 payload.status, json.dumps(payload.evidence, separators=(",", ":")),
+                 payload.hypothesis, payload.confidence, payload.ruleset,
+                 payload.created_at, payload.updated_at, session["account_id"]),
+            )
+            row = db.execute(
+                """SELECT id, zone, title, severity, status, evidence, hypothesis, confidence,
+                          ruleset, created_at, updated_at, actor_id
+                   FROM investigations WHERE organisation_id = ? AND zone = ? AND title = ?""",
+                (organisation_id, payload.zone, payload.title),
+            ).fetchone()
+        return {**dict(row), "evidence": json.loads(row["evidence"])}
 
     @app.get("/api/organisations/{organisation_id}/memory", response_model=list[FarmMemoryEntry])
     def farm_memory(

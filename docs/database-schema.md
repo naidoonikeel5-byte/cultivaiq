@@ -19,3 +19,9 @@ Passports store an organisation ID, investigation snapshot, allowed inspection a
 The API stores a SQLite user version. Its first additive migration adds an idempotency key to existing event rows without deleting their Passport history. Passport lifecycle writes use an immediate SQLite transaction and a unique tenant, record and idempotency key constraint. Repeating a request with the same key returns the saved record. This protects local service retries and concurrent transitions. Shared production deployment still requires a managed relational database and reviewed migration tooling.
 
 The Farm Memory endpoint joins only inspection and outcome events for the selected organisation. Search text and assessment filters are applied in the query, with bounded limit and offset pagination. Each result retains its originating Passport ID and account actor identifier.
+
+## Sensor and investigation records
+
+Schema version 2 adds organisation-scoped simulated sensor readings and investigation snapshots. Readings retain physical units, source, quality, observed timestamp and submitting account. Inputs are bounded to plausible generic sensor ranges, and timestamps require timezone information. These are validation guardrails, not crop-specific agronomic thresholds.
+
+Investigation snapshots retain zone, signal title, severity, status, observed evidence, unconfirmed hypothesis, confidence label and ruleset identifier. A unique organisation, zone and title key updates the current snapshot without exposing it to other organisations. Evidence remains explicitly demo-derived until verified data sources and reviewed knowledge profiles are connected.
