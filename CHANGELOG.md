@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Added all 12 planned demo incident choices and a hypothetical incident-to-RootTrace flow with explicit simulation labels.
 - Added organisation-scoped sensor reading and investigation snapshot APIs with validated demo data.
 - Connected configured clients to load and sync simulated readings and RootTrace investigations.
 

@@ -47,3 +47,35 @@ export function compareScenarios(costPerAction=350) {
     {name:'Adjust irrigation',cost:costPerAction,water:'May increase',risk:'Requires farmer approval',basis:'Illustrative cost only'},
   ];
 }
+
+export const demoIncidents = [
+  'Heatwave', 'Low substrate moisture', 'Excessive humidity', 'Irrigation pump malfunction',
+  'Blocked irrigation line', 'Faulty moisture sensor', 'Electricity interruption', 'Water shortage',
+  'Potential disease outbreak', 'Harvest shortage', 'Supplier delay', 'Customer delivery risk',
+] as const;
+
+/** Create an explicitly hypothetical incident for the simulation workspace. */
+export function simulateIncident(name: string, reading: Reading, id: string): { reading: Reading; incident: CaseItem } {
+  if (!demoIncidents.includes(name as typeof demoIncidents[number])) throw new Error('Unknown demo incident');
+  const changed = { ...reading };
+  const evidence = [`Selected scenario: ${name} (simulation assumption, not an observed event)`];
+  if (name === 'Heatwave') { changed.temp = Math.min(45, changed.temp + 5); evidence.push(`Illustrative temperature ${changed.temp.toFixed(1)}°C`); }
+  if (name === 'Low substrate moisture' || name === 'Irrigation pump malfunction' || name === 'Blocked irrigation line' || name === 'Water shortage') {
+    changed.moisture = Math.max(0, changed.moisture - 20);
+    evidence.push(`Illustrative substrate moisture ${changed.moisture}%`);
+  }
+  if (name === 'Excessive humidity') { changed.humidity = 95; evidence.push('Illustrative relative humidity 95%'); }
+  if (name === 'Faulty moisture sensor') evidence.push('Sensor reliability is assumed uncertain; no physical device was checked.');
+  if (name === 'Electricity interruption') evidence.push('Power availability and equipment effects are not connected to this simulation.');
+  if (name === 'Potential disease outbreak') evidence.push('No disease image or diagnostic evidence is provided; disease is not diagnosed.');
+  if (name === 'Harvest shortage' || name === 'Supplier delay' || name === 'Customer delivery risk') evidence.push('Orders, suppliers and harvest records are not connected; business impact is unknown.');
+  changed.status = changed.temp >= 30 && changed.moisture < 40 ? 'Critical'
+    : changed.humidity >= 82 || name === 'Faulty moisture sensor' ? 'Watch' : changed.status;
+  const incident: CaseItem = {
+    id, title: name, zone: reading.zone, severity: ['Heatwave','Irrigation pump malfunction','Electricity interruption','Water shortage','Potential disease outbreak','Customer delivery risk'].includes(name) ? 'High' : 'Medium',
+    status: 'Scenario simulation · not observed', evidence,
+    hypothesis: 'This is a hypothetical scenario, not a diagnosis. The scenario label is not evidence that the event occurred. Verify conditions and consult a qualified person before taking action.',
+    confidence: 0,
+  };
+  return { reading: changed, incident };
+}

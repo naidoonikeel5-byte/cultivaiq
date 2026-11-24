@@ -12,12 +12,12 @@
 - Vitest coverage for the demo rules and decision transition guards.
 
 ## Not implemented / not connected
-- Server-side farm, sensor and investigation persistence, plus production database deployment.
+- Farm and greenhouse management records beyond the current organisation, simulated readings and RootTrace snapshots; production database deployment.
 - Real-time devices, weather, external datasets, image analysis and AI provider.
 - Validated agronomic models or crop-specific thresholds.
 - Physical equipment control, finance/order integration, verified suppliers and billing.
 - Browser workflow automation and CI.
-- Scenario-specific incident simulations and verified business exposure. Existing Command Centre fixtures remain illustrative.
+- Real incident observation, scenario-specific agronomic consequence models and verified business exposure. Scenario runner stores hypothetical RootTrace cases; Command Centre fixtures remain illustrative.
 
 All demo records are illustrative. The app must not be used to make crop treatment, safety or investment decisions.
 
@@ -25,4 +25,4 @@ All demo records are illustrative. The app must not be used to make crop treatme
 
 The local FastAPI service supports registration, organisation onboarding, sign-in, sign-out and membership-scoped organisation access. The React preview defaults to browser-local simulation. When configured with an API origin, users can register, sign in, select an organisation and use server-saved DecisionPassports, Farm Memory, simulated readings and investigation snapshots. Passport lifecycle events are append only and include the acting account ID. Farm Memory filters the organisation event stream by search text and outcome assessment. Demo records remain in local storage. Farm records, PostgreSQL migrations, email verification, password reset, hardened browser session storage and production rate limiting remain pending.
 
-The local API now applies additive schema migrations through version 2, adding sensor readings and investigation snapshots. It serializes Passport state changes in SQLite transactions and accepts idempotent event retries. This remains a single-machine development service. It is not configured as an online preview API or a production multi-instance datastore.
+The local API now applies additive schema migrations through version 2, adding organisation-scoped sensor readings and investigation snapshots. The simulator offers twelve hypothetical incident choices and can save each as a RootTrace scenario with an illustrative reading where relevant. These records are explicitly marked as assumptions, not observed conditions or predictions. Passport state changes use SQLite transactions and accept idempotent event retries. This remains a single-machine development service. It is not configured as an online preview API or a production multi-instance datastore.

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { assessReadings, chainReaction, compareScenarios, initialReadings } from '../engine';
+import { assessReadings, chainReaction, compareScenarios, demoIncidents, initialReadings, simulateIncident } from '../engine';
 
 describe('CultivaIQ deterministic demo engine', () => {
   it('flags combined high temperature and low moisture as an unconfirmed case', () => {
@@ -25,5 +25,22 @@ describe('CultivaIQ deterministic demo engine', () => {
     expect(scenarios).toHaveLength(3);
     expect(scenarios.every((s) => s.basis.length > 0)).toBe(true);
     expect(scenarios.every((s) => !('yield' in s))).toBe(true);
+  });
+
+  it('creates clearly hypothetical records for every supported demo incident', () => {
+    for (const [index, name] of demoIncidents.entries()) {
+      const { incident } = simulateIncident(name, initialReadings[0], `RT-${index}`);
+      expect(incident.title).toBe(name);
+      expect(incident.status).toContain('Scenario simulation');
+      expect(incident.confidence).toBe(0);
+      expect(incident.evidence[0]).toContain('not an observed event');
+      expect(incident.hypothesis).toContain('not a diagnosis');
+    }
+  });
+
+  it('keeps unrelated sensor fields and unknown business impacts explicit', () => {
+    const { reading, incident } = simulateIncident('Supplier delay', initialReadings[0], 'RT-supplier');
+    expect(reading).toEqual(initialReadings[0]);
+    expect(incident.evidence.at(-1)).toContain('business impact is unknown');
   });
 });
