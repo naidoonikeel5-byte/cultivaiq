@@ -10,12 +10,14 @@
 - Searchable Farm Memory stores successful, unsuccessful and inconclusive demo assessments in the browser. Existing passports remain readable and eligible for follow-up.
 - Interactive 2D greenhouse map.
 - Device Management registration for simulated and setup-required physical device records, scoped to the selected organisation.
+- Live Sensor freshness checks distinguish fresh, stale (>15 minutes), suspect, missing, malformed and future timestamps. Freshness is not device connectivity or crop diagnosis.
+- Command Centre counts for demo zones and investigations derive from the current records; unsupported crop, water-efficiency and business-exposure scores are not shown as calculated metrics.
 - Vitest coverage for the demo rules and decision transition guards.
 
 ## Not implemented / not connected
 - Farm and greenhouse management records beyond the current organisation, simulated readings and RootTrace snapshots; production database deployment.
 - Real-time devices, weather, external datasets, image analysis and AI provider.
-- Validated agronomic models or crop-specific thresholds.
+- Reviewed tomato variety and growth-stage knowledge profiles, validated agronomic thresholds and image analysis.
 - Physical equipment control, finance/order integration, verified suppliers and billing.
 - Browser workflow automation and CI.
 - Real incident observation, scenario-specific agronomic consequence models and verified business exposure. Scenario runner stores hypothetical RootTrace cases; Command Centre fixtures remain illustrative.
@@ -27,3 +29,5 @@ All demo records are illustrative. The app must not be used to make crop treatme
 The local FastAPI service supports registration, organisation onboarding, sign-in, sign-out and membership-scoped organisation access. The React preview defaults to browser-local simulation. When configured with an API origin, users can register, sign in, select an organisation and use server-saved DecisionPassports, Farm Memory, simulated readings and investigation snapshots. Passport lifecycle events are append only and include the acting account ID. Farm Memory filters the organisation event stream by search text and outcome assessment. Demo records remain in local storage. Farm records, PostgreSQL migrations, email verification, password reset, hardened browser session storage and production rate limiting remain pending.
 
 The local API now applies additive schema migrations through version 3, adding organisation-scoped sensor readings, investigation snapshots and a device registry. The Device Management area registers demo devices or records physical devices as setup required; it does not connect to MQTT, HTTPS, REST, Modbus or physical hardware. The simulator offers twelve hypothetical incident choices and can save each as a RootTrace scenario with an illustrative reading where relevant. These records are explicitly marked as assumptions, not observed conditions or predictions. Passport state changes use SQLite transactions and accept idempotent event retries. This remains a single-machine development service. It is not configured as an online preview API or a production multi-instance datastore.
+
+Phase 2 groundwork: the Live Sensor view computes timestamp freshness in the browser using a 15-minute limit and flags suspect, missing, invalid and future timestamps separately. Sensor severity and freshness are distinct. Crop-specific thresholds and weather integrations remain unimplemented pending reviewed data and source checks.

@@ -1,6 +1,6 @@
 import type { Approval, Inspection, Outcome } from './decision';
 
-export type Reading = { zone: string; temp: number; humidity: number; moisture: number; ec: number; status: 'Stable'|'Watch'|'Critical' };
+export type Reading = { zone: string; temp: number; humidity: number; moisture: number; ec: number; status: 'Stable'|'Watch'|'Critical'; observedAt?: string; quality?: 'valid'|'suspect' };
 export type CaseItem = { id: string; title: string; zone: string; severity: 'High'|'Medium'; status: string; evidence: string[]; hypothesis: string; confidence: number };
 export type Decision = { id: string; caseTitle: string; action: string; status: 'Pending approval'|'Approved'|'Rejected'; costZar: number; createdAt: string;
   context?: { caseId: string; zone: string; evidence: string[]; hypothesis: string; ruleset: string };
@@ -54,6 +54,15 @@ export const demoIncidents = [
   'Potential disease outbreak', 'Harvest shortage', 'Supplier delay', 'Customer delivery risk',
 ] as const;
 
+export function sensorFreshness(reading: Reading, nowMs: number, staleAfterMs = 15 * 60 * 1000): 'fresh'|'stale'|'suspect'|'missing timestamp'|'invalid timestamp'|'future timestamp' {
+  if (reading.quality === 'suspect') return 'suspect';
+  if (!reading.observedAt) return 'missing timestamp';
+  const observedMs = Date.parse(reading.observedAt);
+  if (!Number.isFinite(observedMs)) return 'invalid timestamp';
+  if (observedMs > nowMs + 5 * 60 * 1000) return 'future timestamp';
+  return nowMs - observedMs > staleAfterMs ? 'stale' : 'fresh';
+}
+
 /** Create an explicitly hypothetical incident for the simulation workspace. */
 export function simulateIncident(name: string, reading: Reading, id: string): { reading: Reading; incident: CaseItem } {
   if (!demoIncidents.includes(name as typeof demoIncidents[number])) throw new Error('Unknown demo incident');
@@ -65,7 +74,7 @@ export function simulateIncident(name: string, reading: Reading, id: string): { 
     evidence.push(`Illustrative substrate moisture ${changed.moisture}%`);
   }
   if (name === 'Excessive humidity') { changed.humidity = 95; evidence.push('Illustrative relative humidity 95%'); }
-  if (name === 'Faulty moisture sensor') evidence.push('Sensor reliability is assumed uncertain; no physical device was checked.');
+  if (name === 'Faulty moisture sensor') { changed.quality = 'suspect'; evidence.push('Sensor reliability is assumed uncertain; no physical device was checked.'); }
   if (name === 'Electricity interruption') evidence.push('Power availability and equipment effects are not connected to this simulation.');
   if (name === 'Potential disease outbreak') evidence.push('No disease image or diagnostic evidence is provided; disease is not diagnosed.');
   if (name === 'Harvest shortage' || name === 'Supplier delay' || name === 'Customer delivery risk') evidence.push('Orders, suppliers and harvest records are not connected; business impact is unknown.');

@@ -137,7 +137,7 @@ export const cultivaApi = {
         method: 'POST',
         body: JSON.stringify({
           zone: reading.zone, temperature: reading.temp, humidity: reading.humidity,
-          moisture: reading.moisture, ec: reading.ec, quality: 'valid',
+          moisture: reading.moisture, ec: reading.ec, quality: reading.quality || 'valid',
           source: 'simulated', observed_at: observedAt,
         }),
       },

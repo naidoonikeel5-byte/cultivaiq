@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { assessReadings, chainReaction, compareScenarios, demoIncidents, initialReadings, simulateIncident } from '../engine';
+import { assessReadings, chainReaction, compareScenarios, demoIncidents, initialReadings, sensorFreshness, simulateIncident } from '../engine';
 
 describe('CultivaIQ deterministic demo engine', () => {
   it('flags combined high temperature and low moisture as an unconfirmed case', () => {
@@ -42,5 +42,16 @@ describe('CultivaIQ deterministic demo engine', () => {
     const { reading, incident } = simulateIncident('Supplier delay', initialReadings[0], 'RT-supplier');
     expect(reading).toEqual(initialReadings[0]);
     expect(incident.evidence.at(-1)).toContain('business impact is unknown');
+  });
+
+  it('distinguishes fresh, stale, missing, invalid, future and suspect sensor timestamps', () => {
+    const now = Date.parse('2026-11-24T10:00:00Z');
+    const base = initialReadings[0];
+    expect(sensorFreshness({...base, observedAt:'2026-11-24T09:55:00Z'}, now)).toBe('fresh');
+    expect(sensorFreshness({...base, observedAt:'2026-11-24T09:00:00Z'}, now)).toBe('stale');
+    expect(sensorFreshness(base, now)).toBe('missing timestamp');
+    expect(sensorFreshness({...base, observedAt:'not a date'}, now)).toBe('invalid timestamp');
+    expect(sensorFreshness({...base, observedAt:'2026-11-24T11:00:00Z'}, now)).toBe('future timestamp');
+    expect(sensorFreshness({...base, observedAt:'2026-11-24T09:59:00Z', quality:'suspect'}, now)).toBe('suspect');
   });
 });
