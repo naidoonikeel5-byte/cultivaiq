@@ -13,3 +13,7 @@ The Phase 1 API uses SQLite for organisations, accounts, memberships and session
 ## Decision records and event history
 
 Passports store an organisation ID, investigation snapshot, allowed inspection action, approval state and creation time. Events store the organisation ID, passport ID, authenticated actor ID, event type, validated payload and event time. The API appends events and does not provide update or delete routes for event history. Tenant access checks scope both collection and individual record queries.
+
+## Local database migration and writes
+
+The API stores a SQLite user version. Its first additive migration adds an idempotency key to existing event rows without deleting their Passport history. Passport lifecycle writes use an immediate SQLite transaction and a unique tenant, record and idempotency key constraint. Repeating a request with the same key returns the saved record. This protects local service retries and concurrent transitions. Shared production deployment still requires a managed relational database and reviewed migration tooling.

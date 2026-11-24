@@ -4,8 +4,8 @@ import hmac
 import os
 import secrets
 import sqlite3
-import time
 import json
+import time
 from contextlib import asynccontextmanager, closing, contextmanager
 from datetime import datetime
 from pathlib import Path
@@ -18,6 +18,10 @@ from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, EmailStr, Field, SecretStr, StringConstraints, field_validator
 
+INSPECTION_ACTIONS = {
+    "Inspect substrate and verify probe reading", "Check vent position and inspect leaves",
+    "Confirm irrigation line and flow meter", "Record a manual plant health observation",
+}
 SESSION_SECONDS = 8 * 60 * 60
 bearer = HTTPBearer(auto_error=False)
 OrganisationName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
@@ -68,6 +72,8 @@ CREATE TABLE IF NOT EXISTS passport_events (
     payload TEXT NOT NULL,
     actor_id TEXT NOT NULL REFERENCES accounts(id),
     created_at TEXT NOT NULL,
+    idempotency_key TEXT NOT NULL,
+    UNIQUE (organisation_id, passport_id, idempotency_key),
     FOREIGN KEY (organisation_id) REFERENCES organisations(id)
 );
 CREATE INDEX IF NOT EXISTS passport_events_tenant_record
@@ -97,6 +103,7 @@ class Organisation(BaseModel):
 
 
 class PassportCreate(BaseModel):
+    model_config = {"extra": "forbid"}
     id: Annotated[str, StringConstraints(min_length=1, max_length=80)]
     case_id: Annotated[str, StringConstraints(min_length=1, max_length=100)]
     case_title: Annotated[str, StringConstraints(min_length=1, max_length=200)]
@@ -114,6 +121,7 @@ class PassportCreate(BaseModel):
 
 
 class PassportEventCreate(BaseModel):
+    model_config = {"extra": "forbid"}
     kind: str = Field(pattern=r"^(approval|inspection|outcome)$")
     status: str | None = None
     actor: str | None = Field(default=None, max_length=100)
@@ -121,6 +129,7 @@ class PassportEventCreate(BaseModel):
     assessment: str | None = None
     evidence: str | None = Field(default=None, max_length=1000)
     at: str
+    idempotency_key: Annotated[str, StringConstraints(min_length=8, max_length=100)]
 
     @field_validator("at")
     @classmethod
@@ -162,20 +171,40 @@ def valid_timestamp(value: str) -> str:
     return parsed.isoformat()
 
 
+def migrate_database(db: sqlite3.Connection) -> None:
+    """Apply additive local SQLite migrations."""
+    version = db.execute("PRAGMA user_version").fetchone()[0]
+    if version > 1:
+        raise RuntimeError(f"Database schema version {version} is newer than this application")
+    columns = {row["name"] for row in db.execute("PRAGMA table_info(passport_events)")}
+    if "idempotency_key" not in columns:
+        db.execute("ALTER TABLE passport_events ADD COLUMN idempotency_key TEXT")
+        db.execute(
+            "UPDATE passport_events SET idempotency_key = id WHERE idempotency_key IS NULL"
+        )
+        db.execute(
+            """CREATE UNIQUE INDEX IF NOT EXISTS passport_events_idempotency
+               ON passport_events(organisation_id, passport_id, idempotency_key)"""
+        )
+    db.execute("PRAGMA user_version = 1")
+
+
 def create_app(database: Path) -> FastAPI:
     @contextmanager
     def connect():
-        with closing(sqlite3.connect(database)) as db:
+        with closing(sqlite3.connect(database, timeout=10)) as db:
             db.row_factory = sqlite3.Row
             db.execute("PRAGMA foreign_keys = ON")
-            with db:
-                yield db
+            db.execute("PRAGMA journal_mode = WAL")
+            yield db
+            db.commit()
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
         database.parent.mkdir(parents=True, exist_ok=True)
         with connect() as db:
             db.executescript(SCHEMA)
+            migrate_database(db)
         yield
 
     app = FastAPI(title="CultivaIQ API", lifespan=lifespan)
@@ -308,10 +337,7 @@ def create_app(database: Path) -> FastAPI:
     @app.post("/api/organisations/{organisation_id}/passports", response_model=Passport, status_code=201)
     def create_passport(organisation_id: str, payload: PassportCreate,
                         session: Annotated[sqlite3.Row, Depends(current_session)]):
-        if payload.action not in {
-            "Inspect substrate and verify probe reading", "Check vent position and inspect leaves",
-            "Confirm irrigation line and flow meter", "Record a manual plant health observation",
-        }:
+        if payload.action not in INSPECTION_ACTIONS:
             raise HTTPException(422, "Only manual inspection recommendations are allowed")
         with connect() as db:
             membership(db, session["account_id"], organisation_id)
@@ -327,10 +353,11 @@ def create_app(database: Path) -> FastAPI:
                     raise HTTPException(409, "Decision Passport already exists") from error
                 raise
             db.execute(
-                """INSERT INTO passport_events VALUES (?, ?, ?, 'created', ?, ?, ?)""",
+                """INSERT INTO passport_events (id, organisation_id, passport_id, event_type, payload, actor_id, created_at, idempotency_key)
+                   VALUES (?, ?, ?, 'created', ?, ?, ?, ?)""",
                 (str(uuid4()), organisation_id, payload.id,
                  json.dumps({"status": "Pending approval"}, separators=(",", ":")),
-                 session["account_id"], payload.created_at),
+                 session["account_id"], payload.created_at, f"created:{payload.id}"),
             )
             return passport_record(db, organisation_id, payload.id)
 
@@ -340,26 +367,37 @@ def create_app(database: Path) -> FastAPI:
                               session: Annotated[sqlite3.Row, Depends(current_session)]):
         with connect() as db:
             membership(db, session["account_id"], organisation_id)
+            db.execute("BEGIN IMMEDIATE")
+            existing = db.execute(
+                """SELECT 1 FROM passport_events
+                   WHERE organisation_id = ? AND passport_id = ? AND idempotency_key = ?""",
+                (organisation_id, passport_id, payload.idempotency_key),
+            ).fetchone()
+            if existing:
+                return passport_record(db, organisation_id, passport_id)
             current = passport_record(db, organisation_id, passport_id)
             event_payload: dict
             next_status = current["status"]
             if payload.kind == "approval":
+                if payload.actor or payload.notes or payload.assessment or payload.evidence:
+                    raise HTTPException(422, "Approval event contains unsupported fields")
                 if current["status"] != "Pending approval" or payload.status not in {"Approved", "Rejected"}:
                     raise HTTPException(409, "Decision cannot be approved in its current state")
-                if payload.status == "Approved" and current["action"] not in {
-                    "Inspect substrate and verify probe reading", "Check vent position and inspect leaves",
-                    "Confirm irrigation line and flow meter", "Record a manual plant health observation",
-                }:
+                if payload.status == "Approved" and current["action"] not in INSPECTION_ACTIONS:
                     raise HTTPException(422, "Only approved manual inspection tasks are allowed")
                 next_status = payload.status
                 event_payload = {"status": payload.status}
             elif payload.kind == "inspection":
+                if payload.status or payload.assessment or payload.evidence:
+                    raise HTTPException(422, "Inspection event contains unsupported fields")
                 if current["status"] != "Approved" or any(item["kind"] == "inspection" for item in current["events"]):
                     raise HTTPException(409, "Inspection cannot be recorded in its current state")
                 if not payload.actor or not payload.actor.strip() or not payload.notes or not payload.notes.strip():
                     raise HTTPException(422, "Inspection actor and notes are required")
                 event_payload = {"actor": payload.actor.strip(), "notes": payload.notes.strip()}
             else:
+                if payload.status or payload.actor or payload.notes:
+                    raise HTTPException(422, "Outcome event contains unsupported fields")
                 if current["status"] != "Approved" or not any(item["kind"] == "inspection" for item in current["events"]) or any(item["kind"] == "outcome" for item in current["events"]):
                     raise HTTPException(409, "Outcome cannot be recorded in its current state")
                 if payload.assessment not in {"Successful", "Unsuccessful", "Inconclusive"} or not payload.evidence or not payload.evidence.strip():
@@ -368,10 +406,12 @@ def create_app(database: Path) -> FastAPI:
             db.execute("UPDATE passports SET status = ? WHERE organisation_id = ? AND id = ?",
                        (next_status, organisation_id, passport_id))
             db.execute(
-                "INSERT INTO passport_events VALUES (?, ?, ?, ?, ?, ?, ?)",
+                """INSERT INTO passport_events
+                   (id, organisation_id, passport_id, event_type, payload, actor_id, created_at, idempotency_key)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
                 (str(uuid4()), organisation_id, passport_id, payload.kind,
                  json.dumps(event_payload, separators=(",", ":"), sort_keys=True),
-                 session["account_id"], payload.at),
+                 session["account_id"], payload.at, payload.idempotency_key),
             )
             return passport_record(db, organisation_id, passport_id)
 

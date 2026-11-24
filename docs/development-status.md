@@ -24,3 +24,5 @@ All demo records are illustrative. The app must not be used to make crop treatme
 ## Identity API milestone
 
 The local FastAPI service supports registration, organisation onboarding, sign-in, sign-out and membership-scoped organisation access. The React preview continues to run as a browser-local simulation. The frontend can register, sign in, select an organisation and create or update server saved DecisionPassports when configured with the API origin. Passport lifecycle events are append only and include the acting account ID. Demo records remain in local storage. Farm records, PostgreSQL migrations, email verification, password reset, hardened browser session storage and production rate limiting remain pending.
+
+The local API now applies schema version 1 additively to earlier SQLite files, records migration version, serializes state changes in SQLite write transactions and accepts idempotent event retries. This remains a single-machine development service. It is not configured as an online preview API or a production multi-instance datastore.

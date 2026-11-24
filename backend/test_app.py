@@ -51,25 +51,33 @@ class IdentityTests(unittest.IsolatedAsyncioTestCase):
                 passport_url = f"/api/organisations/{organisation_id}/passports/DP-case-1/events"
                 approved = await client.post(passport_url, headers=owner, json={
                     "kind": "approval", "status": "Approved", "at": "2026-11-24T08:01:00Z",
+                    "idempotency_key": "approve-case-1",
                 })
                 self.assertEqual(approved.status_code, 201, approved.text)
                 self.assertEqual(approved.json()["status"], "Approved")
                 inspection = await client.post(passport_url, headers=owner, json={
                     "kind": "inspection", "actor": "Farm owner", "notes": "Checked probe and substrate.",
-                    "at": "2026-11-24T08:03:00Z",
+                    "at": "2026-11-24T08:03:00Z", "idempotency_key": "inspect-case-1",
                 })
                 self.assertEqual(inspection.status_code, 201, inspection.text)
                 final = await client.post(passport_url, headers=owner, json={
                     "kind": "outcome", "assessment": "Inconclusive", "evidence": "No follow-up readings available.",
-                    "at": "2026-11-24T08:04:00Z",
+                    "at": "2026-11-24T08:04:00Z", "idempotency_key": "outcome-case-1",
                 })
                 self.assertEqual(final.status_code, 201, final.text)
+                replay = await client.post(passport_url, headers=owner, json={
+                    "kind": "outcome", "assessment": "Inconclusive", "evidence": "No follow-up readings available.",
+                    "at": "2026-11-24T08:04:00Z", "idempotency_key": "outcome-case-1",
+                })
+                self.assertEqual(replay.status_code, 201)
+                self.assertEqual(len(replay.json()["events"]), len(final.json()["events"]))
                 events = final.json()["events"]
                 self.assertEqual([event["kind"] for event in events],
                                  ["created", "approval", "inspection", "outcome"])
                 self.assertEqual(events[-1]["assessment"], "Inconclusive")
                 duplicate = await client.post(passport_url, headers=owner, json={
                     "kind": "outcome", "assessment": "Successful", "evidence": "later", "at": "2026-11-24T08:05:00Z",
+                    "idempotency_key": "outcome-case-2",
                 })
                 self.assertEqual(duplicate.status_code, 409)
                 unsupported = await client.post(
@@ -84,9 +92,51 @@ class IdentityTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(invalid_time.status_code, 422)
                 forbidden = await client.post(
                     f"/api/organisations/{organisation_id}/passports/DP-case-1/events",
-                    headers=other, json={"kind": "approval", "status": "Approved", "at": "2026-11-24T08:06:00Z"},
+                    headers=other, json={"kind": "approval", "status": "Approved", "at": "2026-11-24T08:06:00Z",
+                          "idempotency_key": "other-approve"},
                 )
                 self.assertEqual(forbidden.status_code, 404)
+
+    async def test_additive_migration_preserves_existing_passport_events(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / "old.sqlite3"
+            with sqlite3.connect(database) as db:
+                db.executescript("""
+                    CREATE TABLE organisations (id TEXT PRIMARY KEY, name TEXT NOT NULL);
+                    CREATE TABLE accounts (id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE,
+                        password_hash BLOB NOT NULL, salt BLOB NOT NULL);
+                    CREATE TABLE memberships (organisation_id TEXT NOT NULL REFERENCES organisations(id),
+                        account_id TEXT NOT NULL REFERENCES accounts(id), role TEXT NOT NULL,
+                        PRIMARY KEY (organisation_id, account_id));
+                    CREATE TABLE sessions (digest TEXT PRIMARY KEY, account_id TEXT NOT NULL REFERENCES accounts(id),
+                        expires_at INTEGER NOT NULL);
+                    CREATE TABLE passports (id TEXT PRIMARY KEY, organisation_id TEXT NOT NULL REFERENCES organisations(id),
+                        case_id TEXT NOT NULL, case_title TEXT NOT NULL, zone TEXT NOT NULL, action TEXT NOT NULL,
+                        status TEXT NOT NULL, cost_zar INTEGER NOT NULL, context TEXT NOT NULL, created_at TEXT NOT NULL);
+                    CREATE TABLE passport_events (id TEXT PRIMARY KEY, organisation_id TEXT NOT NULL,
+                        passport_id TEXT NOT NULL REFERENCES passports(id), event_type TEXT NOT NULL,
+                        payload TEXT NOT NULL, actor_id TEXT NOT NULL REFERENCES accounts(id), created_at TEXT NOT NULL);
+                    INSERT INTO organisations VALUES ('org-1', 'Farm');
+                    INSERT INTO accounts VALUES ('account-1', 'owner@example.org', X'01', X'02');
+                    INSERT INTO memberships VALUES ('org-1', 'account-1', 'owner');
+                    INSERT INTO passports VALUES ('DP-1', 'org-1', 'RT-1', 'Signal', 'Zone',
+                        'Inspect substrate and verify probe reading', 'Approved', 0, '{}', '2026-11-24T08:00:00+00:00');
+                    INSERT INTO passport_events VALUES ('event-1', 'org-1', 'DP-1', 'created', '{}',
+                        'account-1', '2026-11-24T08:00:00+00:00');
+                """)
+            async with test_client(database) as client:
+                login = await client.post("/api/login", json={
+                    "email": "owner@example.org", "password": "a strong passphrase 123",
+                })
+                self.assertEqual(login.status_code, 401)
+                with sqlite3.connect(database) as db:
+                    self.assertEqual(db.execute(
+                        "SELECT id FROM passport_events WHERE passport_id = 'DP-1'"
+                    ).fetchone()[0], "event-1")
+                    self.assertEqual(db.execute(
+                        "SELECT idempotency_key FROM passport_events WHERE id = 'event-1'"
+                    ).fetchone()[0], "event-1")
+                    self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 1)
 
     async def test_registration_sessions_and_organisation_isolation(self):
         with tempfile.TemporaryDirectory() as directory:

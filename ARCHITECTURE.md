@@ -20,7 +20,7 @@ New DecisionPassports store a copy of the case evidence, zone, hypothesis and in
 
 ## DecisionPassport persistence
 
-The local SQLite service stores passports by organisation and appends each creation, approval, inspection and outcome as an event with the acting account ID. Read and update routes first verify the account's organisation membership, then constrain record queries by both organisation ID and Passport ID. SQLite transaction boundaries keep the current state and its event in the same write. This local store is a development step toward PostgreSQL migrations and a production audit design.
+The local SQLite service stores passports by organisation and appends each creation, approval, inspection and outcome as an event with the acting account ID. Read and update routes first verify the account's organisation membership, then constrain record queries by both organisation ID and Passport ID. SQLite transaction boundaries keep the current state and its event in the same write. SQLite applies additive schema migrations, serializes Passport transitions in immediate transactions and rejects duplicate event keys. This local store is a development step toward PostgreSQL migrations and a production audit design.
 
 ## Target modular architecture
 

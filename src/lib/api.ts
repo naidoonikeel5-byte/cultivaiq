@@ -61,6 +61,13 @@ function mapPassport(item: ApiPassport): Decision {
   return decision;
 }
 
+function eventKey(id: string, event: DecisionEvent): string {
+  const identity = event.kind === 'approval' ? event.status
+    : event.kind === 'inspection' ? `${event.actor.trim()}: ${event.notes.trim()}`
+    : `${event.assessment}: ${event.evidence.trim()}`;
+  return `evt-${id}-${event.kind}-${encodeURIComponent(identity)}`.slice(0, 100);
+}
+
 export const cultivaApi = {
   async listPassports(token: string, organisationId: string): Promise<Decision[]> {
     const items = await request<ApiPassport[]>(
@@ -96,7 +103,7 @@ export const cultivaApi = {
       token,
       {
         method: 'POST',
-        body: JSON.stringify({ ...event, kind: event.kind, at }),
+        body: JSON.stringify({ ...event, kind: event.kind, at, idempotency_key: eventKey(id, event) }),
       },
     ).then(mapPassport);
   },
