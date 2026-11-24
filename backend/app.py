@@ -152,6 +152,9 @@ CREATE TABLE IF NOT EXISTS crop_profile_reviews (
     reviewer_account_id TEXT NOT NULL REFERENCES accounts(id),
     outcome TEXT NOT NULL CHECK (outcome IN ('linked_reference', 'permission_claim_recorded', 'not_cleared', 'unsuitable')),
     notes TEXT NOT NULL,
+    permission_evidence_reference TEXT NOT NULL DEFAULT '',
+    qualification_claim TEXT NOT NULL DEFAULT '',
+    qualification_evidence_reference TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS crop_profile_reviews_tenant_profile
@@ -163,6 +166,29 @@ END;
 CREATE TRIGGER IF NOT EXISTS crop_profile_reviews_no_delete
 BEFORE DELETE ON crop_profile_reviews BEGIN
     SELECT RAISE(ABORT, 'crop profile reviews are append-only');
+END;
+CREATE TABLE IF NOT EXISTS crop_qualification_verifications (
+    id TEXT PRIMARY KEY,
+    organisation_id TEXT NOT NULL REFERENCES organisations(id),
+    profile_id TEXT NOT NULL REFERENCES crop_profiles(id),
+    source_review_id TEXT NOT NULL REFERENCES crop_profile_reviews(id),
+    reviewer_account_id TEXT NOT NULL REFERENCES accounts(id),
+    verifier_account_id TEXT NOT NULL REFERENCES accounts(id),
+    outcome TEXT NOT NULL CHECK (outcome IN ('verified_by_org_member', 'not_verified')),
+    evidence_reference TEXT NOT NULL DEFAULT '',
+    notes TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    CHECK (reviewer_account_id <> verifier_account_id)
+);
+CREATE INDEX IF NOT EXISTS crop_qualification_verifications_tenant_review
+    ON crop_qualification_verifications(organisation_id, source_review_id, created_at, id);
+CREATE TRIGGER IF NOT EXISTS crop_qualification_verifications_no_update
+BEFORE UPDATE ON crop_qualification_verifications BEGIN
+    SELECT RAISE(ABORT, 'crop qualification verifications are append-only');
+END;
+CREATE TRIGGER IF NOT EXISTS crop_qualification_verifications_no_delete
+BEFORE DELETE ON crop_qualification_verifications BEGIN
+    SELECT RAISE(ABORT, 'crop qualification verifications are append-only');
 END;
 """
 
@@ -380,6 +406,29 @@ class CropProfileReviewCreate(BaseModel):
     model_config = {"extra": "forbid"}
     outcome: str = Field(pattern=r"^(linked_reference|permission_claim_recorded|not_cleared|unsuitable)$")
     notes: Annotated[str, StringConstraints(strip_whitespace=True, min_length=10, max_length=2000)]
+    permission_evidence_reference: Annotated[str, StringConstraints(strip_whitespace=True, max_length=240)] = ""
+    qualification_claim: Annotated[str, StringConstraints(strip_whitespace=True, max_length=300)] = ""
+    qualification_evidence_reference: Annotated[str, StringConstraints(strip_whitespace=True, max_length=240)] = ""
+
+    @field_validator("permission_evidence_reference")
+    @classmethod
+    def private_evidence_reference_only(cls, value: str) -> str:
+        if value.lower().startswith(("http://", "https://")):
+            raise ValueError("Use a private evidence record ID or reference, not a public URL")
+        return value
+
+    @field_validator("qualification_evidence_reference")
+    @classmethod
+    def private_qualification_reference_only(cls, value: str) -> str:
+        if value.lower().startswith(("http://", "https://")):
+            raise ValueError("Use a private credential record ID or reference, not a public URL")
+        return value
+
+    @model_validator(mode="after")
+    def permission_claim_has_reference(self):
+        if self.outcome == "permission_claim_recorded" and len(self.permission_evidence_reference) < 2:
+            raise ValueError("Provide the private evidence record ID or explain the permission record")
+        return self
 
 
 class CropProfileReviewRecord(CropProfileReviewCreate):
@@ -387,6 +436,37 @@ class CropProfileReviewRecord(CropProfileReviewCreate):
     profile_id: str
     reviewer_account_id: str
     reviewer_email: EmailStr
+    created_at: str
+    verifications: list["CropQualificationVerificationRecord"] = Field(default_factory=list)
+
+
+class CropQualificationVerificationCreate(BaseModel):
+    model_config = {"extra": "forbid"}
+    outcome: str = Field(pattern=r"^(verified_by_org_member|not_verified)$")
+    evidence_reference: Annotated[str, StringConstraints(strip_whitespace=True, max_length=240)] = ""
+    notes: Annotated[str, StringConstraints(strip_whitespace=True, min_length=10, max_length=2000)]
+
+    @field_validator("evidence_reference")
+    @classmethod
+    def private_verification_reference_only(cls, value: str) -> str:
+        if value.lower().startswith(("http://", "https://")):
+            raise ValueError("Use a private verification record ID or reference, not a public URL")
+        return value
+
+    @model_validator(mode="after")
+    def verified_outcome_has_reference(self):
+        if self.outcome == "verified_by_org_member" and len(self.evidence_reference) < 2:
+            raise ValueError("Provide the private credential-check record reference")
+        return self
+
+
+class CropQualificationVerificationRecord(CropQualificationVerificationCreate):
+    id: str
+    profile_id: str
+    source_review_id: str
+    reviewer_account_id: str
+    verifier_account_id: str
+    verifier_email: EmailStr
     created_at: str
 
 
@@ -468,7 +548,7 @@ def valid_timestamp(value: str) -> str:
 def migrate_database(db: sqlite3.Connection) -> None:
     """Apply additive local SQLite migrations."""
     version = db.execute("PRAGMA user_version").fetchone()[0]
-    if version > 5:
+    if version > 7:
         raise RuntimeError(f"Database schema version {version} is newer than this application")
     columns = {row["name"] for row in db.execute("PRAGMA table_info(passport_events)")}
     if "idempotency_key" not in columns:
@@ -480,7 +560,14 @@ def migrate_database(db: sqlite3.Connection) -> None:
             """CREATE UNIQUE INDEX IF NOT EXISTS passport_events_idempotency
                ON passport_events(organisation_id, passport_id, idempotency_key)"""
         )
-    db.execute("PRAGMA user_version = 5")
+    review_columns = {row["name"] for row in db.execute("PRAGMA table_info(crop_profile_reviews)")}
+    if "permission_evidence_reference" not in review_columns:
+        db.execute("ALTER TABLE crop_profile_reviews ADD COLUMN permission_evidence_reference TEXT NOT NULL DEFAULT ''")
+    if "qualification_claim" not in review_columns:
+        db.execute("ALTER TABLE crop_profile_reviews ADD COLUMN qualification_claim TEXT NOT NULL DEFAULT ''")
+    if "qualification_evidence_reference" not in review_columns:
+        db.execute("ALTER TABLE crop_profile_reviews ADD COLUMN qualification_evidence_reference TEXT NOT NULL DEFAULT ''")
+    db.execute("PRAGMA user_version = 7")
 
 
 def create_app(database: Path) -> FastAPI:
@@ -618,15 +705,27 @@ def create_app(database: Path) -> FastAPI:
                 (organisation_id,),
             ).fetchall()
             reviews = db.execute(
-                """SELECT r.id, r.profile_id, r.outcome, r.notes, r.reviewer_account_id,
+                """SELECT r.id, r.profile_id, r.outcome, r.notes, r.permission_evidence_reference,
+                          r.qualification_claim, r.qualification_evidence_reference, r.reviewer_account_id,
                           a.email AS reviewer_email, r.created_at
                    FROM crop_profile_reviews r JOIN accounts a ON a.id = r.reviewer_account_id
                    WHERE r.organisation_id = ? ORDER BY r.created_at, r.id""",
                 (organisation_id,),
             ).fetchall()
+            verifications = db.execute(
+                """SELECT v.id, v.profile_id, v.source_review_id, v.outcome, v.evidence_reference, v.notes,
+                          v.reviewer_account_id, v.verifier_account_id, a.email AS verifier_email, v.created_at
+                   FROM crop_qualification_verifications v JOIN accounts a ON a.id = v.verifier_account_id
+                   WHERE v.organisation_id = ? ORDER BY v.created_at, v.id""",
+                (organisation_id,),
+            ).fetchall()
         by_profile: dict[str, list[dict]] = {}
+        by_review: dict[str, list[dict]] = {}
+        for verification in verifications:
+            by_review.setdefault(verification["source_review_id"], []).append(dict(verification))
         for review in reviews:
-            by_profile.setdefault(review["profile_id"], []).append(dict(review))
+            review_record = {**dict(review), "verifications": by_review.get(review["id"], [])}
+            by_profile.setdefault(review["profile_id"], []).append(review_record)
         return [{**dict(row), "thresholds": json.loads(row["thresholds"]),
                  "sources": json.loads(row["sources"]), "reviews": by_profile.get(row["id"], [])}
                 for row in rows]
@@ -706,15 +805,65 @@ def create_app(database: Path) -> FastAPI:
                 raise HTTPException(404, "Crop profile not found")
             db.execute(
                 """INSERT INTO crop_profile_reviews
-                   (id, organisation_id, profile_id, reviewer_account_id, outcome, notes, created_at)
-                   VALUES (:id, :organisation_id, :profile_id, :reviewer_account_id, :outcome, :notes, :created_at)""",
+                   (id, organisation_id, profile_id, reviewer_account_id, outcome, notes,
+                    permission_evidence_reference, qualification_claim, qualification_evidence_reference, created_at)
+                   VALUES (:id, :organisation_id, :profile_id, :reviewer_account_id, :outcome, :notes,
+                           :permission_evidence_reference, :qualification_claim, :qualification_evidence_reference, :created_at)""",
                 review,
             )
             reviewer_email = db.execute(
                 "SELECT email FROM accounts WHERE id = ?", (session["account_id"],)
             ).fetchone()["email"]
         return {**{key: value for key, value in review.items() if key != "organisation_id"},
-                "reviewer_email": reviewer_email}
+                "reviewer_email": reviewer_email, "verifications": []}
+
+    @app.post(
+        "/api/organisations/{organisation_id}/crop-profiles/{profile_id}/reviews/{review_id}/qualification-verifications",
+        response_model=CropQualificationVerificationRecord,
+        status_code=201,
+    )
+    def verify_crop_reviewer_qualification(
+        organisation_id: str,
+        profile_id: str,
+        review_id: str,
+        payload: CropQualificationVerificationCreate,
+        session: Annotated[sqlite3.Row, Depends(current_session)],
+    ):
+        verification = {
+            "id": str(uuid4()), "organisation_id": organisation_id, "profile_id": profile_id,
+            "source_review_id": review_id, "verifier_account_id": session["account_id"],
+            **payload.model_dump(), "created_at": datetime.now(timezone.utc).isoformat(),
+        }
+        with connect() as db:
+            membership(db, session["account_id"], organisation_id)
+            source_review = db.execute(
+                """SELECT reviewer_account_id, qualification_claim, qualification_evidence_reference
+                   FROM crop_profile_reviews
+                   WHERE id = ? AND profile_id = ? AND organisation_id = ?""",
+                (review_id, profile_id, organisation_id),
+            ).fetchone()
+            if source_review is None:
+                raise HTTPException(404, "Source review not found")
+            if source_review["reviewer_account_id"] == session["account_id"]:
+                raise HTTPException(409, "A different organisation account must record the qualification check")
+            if not source_review["qualification_claim"]:
+                raise HTTPException(409, "The source review has no qualification claim to verify")
+            if payload.outcome == "verified_by_org_member" and not source_review["qualification_evidence_reference"]:
+                raise HTTPException(409, "The source review has no private credential evidence reference")
+            verification["reviewer_account_id"] = source_review["reviewer_account_id"]
+            db.execute(
+                """INSERT INTO crop_qualification_verifications
+                   (id, organisation_id, profile_id, source_review_id, reviewer_account_id,
+                    verifier_account_id, outcome, evidence_reference, notes, created_at)
+                   VALUES (:id, :organisation_id, :profile_id, :source_review_id, :reviewer_account_id,
+                           :verifier_account_id, :outcome, :evidence_reference, :notes, :created_at)""",
+                verification,
+            )
+            verifier_email = db.execute(
+                "SELECT email FROM accounts WHERE id = ?", (session["account_id"],)
+            ).fetchone()["email"]
+        return {**{key: value for key, value in verification.items() if key != "organisation_id"},
+                "verifier_email": verifier_email}
 
     @app.get("/api/organisations/{organisation_id}/devices", response_model=list[DeviceRecord])
     def list_devices(organisation_id: str, session: Annotated[sqlite3.Row, Depends(current_session)]):

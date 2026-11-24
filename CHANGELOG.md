@@ -2,8 +2,9 @@
 
 ## Unreleased
 
-- Added an organisation-scoped, append-only FarmDNA source-review workflow with authenticated account attribution and explicit warnings that reviewer qualifications and permission claims are unverified; crop rules remain disabled.
-- Added SQLite schema version 5 for crop source review events and tested tenant isolation and append-only constraints.
+- Added private permission and qualification evidence references plus self-reported qualification claims to FarmDNA source reviews.
+- Added a second-person, append-only credential evidence check requiring a distinct organisation account; it is an internal attestation and does not provide external accreditation.
+- Added SQLite schema version 7 and tests for tenant isolation, self-review rejection and append-only review/verification events. Crop rules remain disabled.
 - Added a membership-scoped NASA POWER daily historical climate query and Weather & Climate workspace with explicit location sharing, source labels and no local response storage.
 
 - Added tenant-scoped FarmDNA tomato profile drafts with threshold range fields and source provenance; drafts are not validated or active in rules.

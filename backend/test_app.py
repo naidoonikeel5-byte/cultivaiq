@@ -154,7 +154,7 @@ class IdentityTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(db.execute(
                         "SELECT idempotency_key FROM passport_events WHERE id = 'event-1'"
                     ).fetchone()[0], "event-1")
-                    self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 5)
+                    self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 7)
 
     async def test_readings_and_investigations_are_validated_and_tenant_scoped(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -284,16 +284,47 @@ class IdentityTests(unittest.IsolatedAsyncioTestCase):
                 review = await client.post(review_path, headers=owner, json={
                     "outcome": "permission_claim_recorded",
                     "notes": "Owner states a permission email exists; evidence has not been checked.",
+                    "permission_evidence_reference": "legal-docs/permission-email-2026-11",
+                    "qualification_claim": "Diploma in horticulture; greenhouse crop advisory experience",
+                    "qualification_evidence_reference": "private-credentials/credential-doc-77",
                 })
                 self.assertEqual(review.status_code, 201, review.text)
                 self.assertEqual(review.json()["reviewer_email"], "profiles@example.org")
                 self.assertEqual(review.json()["reviewer_account_id"], created.json()["actor_id"])
-                self.assertEqual((await client.get(path, headers=owner)).json()[0]["reviews"], [review.json()])
+                self.assertEqual(review.json()["permission_evidence_reference"], "legal-docs/permission-email-2026-11")
+                self.assertEqual(review.json()["qualification_claim"], "Diploma in horticulture; greenhouse crop advisory experience")
+                self.assertEqual(review.json()["qualification_evidence_reference"], "private-credentials/credential-doc-77")
+                with sqlite3.connect(Path(directory) / "profiles.db") as db:
+                    reviewer_account = db.execute("SELECT id FROM accounts WHERE email = ?", ("other-profiles@example.org",)).fetchone()[0]
+                    db.execute("INSERT INTO memberships VALUES (?, ?, 'owner')", (organisation_id, reviewer_account))
+                verification_path = f"{review_path}/{review.json()['id']}/qualification-verifications"
+                verification = await client.post(verification_path, headers=other, json={
+                    "outcome": "verified_by_org_member", "evidence_reference": "registrar-check/record-009",
+                    "notes": "Second account recorded a check against the supplied credential record.",
+                })
+                self.assertEqual(verification.status_code, 201, verification.text)
+                self.assertEqual(verification.json()["reviewer_account_id"], created.json()["actor_id"])
+                self.assertNotEqual(verification.json()["verifier_account_id"], verification.json()["reviewer_account_id"])
+                self.assertEqual(verification.json()["verifier_email"], "other-profiles@example.org")
+                profile_after_verification = (await client.get(path, headers=owner)).json()[0]
+                self.assertEqual(profile_after_verification["reviews"][0]["verifications"], [verification.json()])
+                self.assertEqual((await client.post(verification_path, headers=owner, json={
+                    "outcome": "verified_by_org_member", "evidence_reference": "self-check/one",
+                    "notes": "The same profile reviewer cannot verify their own qualification.",
+                })).status_code, 409)
+                self.assertEqual(profile_after_verification["reviews"][0]["id"], review.json()["id"])
                 self.assertEqual((await client.post(review_path, json={
                     "outcome": "linked_reference", "notes": "Someone without a session tried this.",
                 })).status_code, 401)
                 self.assertEqual((await client.post(review_path, headers=owner, json={
                     "outcome": "approved", "notes": "This outcome is deliberately unsupported.",
+                })).status_code, 422)
+                self.assertEqual((await client.post(review_path, headers=owner, json={
+                    "outcome": "permission_claim_recorded", "notes": "A permission claim without a reference.",
+                })).status_code, 422)
+                self.assertEqual((await client.post(review_path, headers=owner, json={
+                    "outcome": "linked_reference", "notes": "Reject public evidence URLs.",
+                    "permission_evidence_reference": "https://example.org/private-contract.pdf",
                 })).status_code, 422)
                 self.assertEqual((await client.post(
                     f"/api/organisations/{other_org}/crop-profiles/{created.json()['id']}/reviews",
@@ -304,7 +335,11 @@ class IdentityTests(unittest.IsolatedAsyncioTestCase):
                         db.execute("UPDATE crop_profile_reviews SET notes = 'changed' WHERE id = ?", (review.json()["id"],))
                     with self.assertRaises(sqlite3.IntegrityError):
                         db.execute("DELETE FROM crop_profile_reviews WHERE id = ?", (review.json()["id"],))
-                self.assertEqual((await client.get(path, headers=other)).status_code, 404)
+                    with self.assertRaises(sqlite3.IntegrityError):
+                        db.execute("UPDATE crop_qualification_verifications SET notes = 'changed' WHERE id = ?", (verification.json()["id"],))
+                    with self.assertRaises(sqlite3.IntegrityError):
+                        db.execute("DELETE FROM crop_qualification_verifications WHERE id = ?", (verification.json()["id"],))
+                self.assertEqual((await client.get(path, headers=other)).status_code, 200)
                 self.assertEqual((await client.get(f"/api/organisations/{other_org}/crop-profiles", headers=owner)).status_code, 404)
                 invalid_range = await client.post(path, headers=owner, json={
                     **payload, "thresholds": {"temperature_min_c": 30, "temperature_max_c": 20},

@@ -133,9 +133,18 @@ export type CropProfileReviewRecord = {
   profile_id: string;
   outcome: 'linked_reference'|'permission_claim_recorded'|'not_cleared'|'unsuitable';
   notes: string;
+  permission_evidence_reference: string;
+  qualification_claim: string;
+  qualification_evidence_reference: string;
   reviewer_account_id: string;
   reviewer_email: string;
   created_at: string;
+  verifications: CropQualificationVerificationRecord[];
+};
+
+export type CropQualificationVerificationRecord = {
+  id:string;source_review_id:string;reviewer_account_id:string;verifier_account_id:string;
+  verifier_email:string;outcome:'verified_by_org_member'|'not_verified';evidence_reference:string;notes:string;created_at:string;
 };
 
 export type NasaPowerClimate = {
@@ -165,9 +174,15 @@ export const cultivaApi = {
     });
   },
 
-  async reviewCropProfile(token:string,organisationId:string,profileId:string,review:{outcome:CropProfileReviewRecord['outcome'];notes:string}):Promise<CropProfileReviewRecord>{
+  async reviewCropProfile(token:string,organisationId:string,profileId:string,review:{outcome:CropProfileReviewRecord['outcome'];notes:string;permission_evidence_reference:string;qualification_claim:string;qualification_evidence_reference:string}):Promise<CropProfileReviewRecord>{
     return request<CropProfileReviewRecord>(`/api/organisations/${encodeURIComponent(organisationId)}/crop-profiles/${encodeURIComponent(profileId)}/reviews`,token,{
       method:'POST',body:JSON.stringify(review),
+    });
+  },
+
+  async verifyCropReviewerQualification(token:string,organisationId:string,profileId:string,reviewId:string,verification:{outcome:CropQualificationVerificationRecord['outcome'];evidence_reference:string;notes:string}):Promise<CropQualificationVerificationRecord>{
+    return request<CropQualificationVerificationRecord>(`/api/organisations/${encodeURIComponent(organisationId)}/crop-profiles/${encodeURIComponent(profileId)}/reviews/${encodeURIComponent(reviewId)}/qualification-verifications`,token,{
+      method:'POST',body:JSON.stringify(verification),
     });
   },
 
