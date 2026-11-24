@@ -26,6 +26,7 @@ A locally runnable React + TypeScript MVP UI with:
 - Farm Memory searches local demo assessments and synced, organisation-scoped outcomes.
 - Simulated live sensors and an interactive 2D greenhouse zone map.
 - Twelve selectable hypothetical incidents that create RootTrace scenario records; injected readings and scenario assumptions are labelled and do not represent observed farm events.
+- Device Management registers simulated devices and organisation-scoped physical device setup records; hardware protocols are not connected and no secrets are collected.
 - FarmDNA, FarmShield and FarmFinance MVP foundations, explicitly labelled as in development.
 - Browser-local persistence remains for demo mode. Signed-in organisations can store simulated readings and RootTrace snapshots through the API, alongside DecisionPassport records. Physical device control and external AI/weather integrations are not connected.
 

@@ -101,7 +101,29 @@ export type InvestigationRecord = CaseItem & {
   actor_id: string;
 };
 
+export type DeviceRecord = {
+  id: string;
+  external_id: string;
+  name: string;
+  device_type: 'sensor' | 'gateway' | 'camera' | 'equipment';
+  protocol: 'simulated' | 'mqtt' | 'https' | 'rest' | 'modbus';
+  zone: string;
+  status: 'simulated' | 'setup_required';
+  created_at: string;
+  actor_id: string;
+};
+
 export const cultivaApi = {
+  async listDevices(token: string, organisationId: string): Promise<DeviceRecord[]> {
+    return request<DeviceRecord[]>(`/api/organisations/${encodeURIComponent(organisationId)}/devices`, token);
+  },
+
+  async registerDevice(token: string, organisationId: string, device: Omit<DeviceRecord, 'id' | 'status' | 'created_at' | 'actor_id'>): Promise<DeviceRecord> {
+    return request<DeviceRecord>(`/api/organisations/${encodeURIComponent(organisationId)}/devices`, token, {
+      method: 'POST', body: JSON.stringify(device),
+    });
+  },
+
   async listReadings(token: string, organisationId: string): Promise<ReadingRecord[]> {
     return request<ReadingRecord[]>(
       `/api/organisations/${encodeURIComponent(organisationId)}/readings?limit=100`, token,

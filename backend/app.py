@@ -111,6 +111,20 @@ CREATE TABLE IF NOT EXISTS investigations (
 );
 CREATE INDEX IF NOT EXISTS investigations_tenant_updated
     ON investigations(organisation_id, updated_at DESC, id);
+CREATE TABLE IF NOT EXISTS devices (
+    id TEXT PRIMARY KEY,
+    organisation_id TEXT NOT NULL REFERENCES organisations(id),
+    external_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    device_type TEXT NOT NULL CHECK (device_type IN ('sensor', 'gateway', 'camera', 'equipment')),
+    protocol TEXT NOT NULL CHECK (protocol IN ('simulated', 'mqtt', 'https', 'rest', 'modbus')),
+    zone TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('simulated', 'setup_required')),
+    created_at TEXT NOT NULL,
+    actor_id TEXT NOT NULL REFERENCES accounts(id),
+    UNIQUE (organisation_id, external_id)
+);
+CREATE INDEX IF NOT EXISTS devices_tenant_zone ON devices(organisation_id, zone, id);
 """
 
 
@@ -242,6 +256,22 @@ class InvestigationRecord(InvestigationSnapshot):
     actor_id: str
 
 
+class DeviceCreate(BaseModel):
+    model_config = {"extra": "forbid"}
+    external_id: Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=100)]
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=100)]
+    device_type: str = Field(pattern=r"^(sensor|gateway|camera|equipment)$")
+    protocol: str = Field(pattern=r"^(simulated|mqtt|https|rest|modbus)$")
+    zone: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
+
+
+class DeviceRecord(DeviceCreate):
+    id: str
+    status: str
+    created_at: str
+    actor_id: str
+
+
 def password_hash(password: SecretStr, salt: bytes) -> bytes:
     return hashlib.scrypt(
         password.get_secret_value().encode(), salt=salt, n=2**17, r=8, p=1,
@@ -266,7 +296,7 @@ def valid_timestamp(value: str) -> str:
 def migrate_database(db: sqlite3.Connection) -> None:
     """Apply additive local SQLite migrations."""
     version = db.execute("PRAGMA user_version").fetchone()[0]
-    if version > 2:
+    if version > 3:
         raise RuntimeError(f"Database schema version {version} is newer than this application")
     columns = {row["name"] for row in db.execute("PRAGMA table_info(passport_events)")}
     if "idempotency_key" not in columns:
@@ -278,7 +308,7 @@ def migrate_database(db: sqlite3.Connection) -> None:
             """CREATE UNIQUE INDEX IF NOT EXISTS passport_events_idempotency
                ON passport_events(organisation_id, passport_id, idempotency_key)"""
         )
-    db.execute("PRAGMA user_version = 2")
+    db.execute("PRAGMA user_version = 3")
 
 
 def create_app(database: Path) -> FastAPI:
@@ -393,6 +423,44 @@ def create_app(database: Path) -> FastAPI:
         if row is None:
             raise HTTPException(404, "Organisation not found")
         return row
+
+    @app.get("/api/organisations/{organisation_id}/devices", response_model=list[DeviceRecord])
+    def list_devices(organisation_id: str, session: Annotated[sqlite3.Row, Depends(current_session)]):
+        with connect() as db:
+            membership(db, session["account_id"], organisation_id)
+            rows = db.execute(
+                """SELECT id, external_id, name, device_type, protocol, zone, status, created_at, actor_id
+                   FROM devices WHERE organisation_id = ? ORDER BY zone, name, id""",
+                (organisation_id,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    @app.post("/api/organisations/{organisation_id}/devices", response_model=DeviceRecord, status_code=201)
+    def create_device(
+        organisation_id: str,
+        payload: DeviceCreate,
+        session: Annotated[sqlite3.Row, Depends(current_session)],
+    ):
+        with connect() as db:
+            membership(db, session["account_id"], organisation_id)
+            record = {
+                "id": str(uuid4()), "organisation_id": organisation_id, **payload.model_dump(),
+                "status": "simulated" if payload.protocol == "simulated" else "setup_required",
+                "created_at": datetime.now().astimezone().isoformat(), "actor_id": session["account_id"],
+            }
+            try:
+                db.execute(
+                    """INSERT INTO devices
+                       (id, organisation_id, external_id, name, device_type, protocol, zone, status, created_at, actor_id)
+                       VALUES (:id, :organisation_id, :external_id, :name, :device_type, :protocol,
+                               :zone, :status, :created_at, :actor_id)""",
+                    record,
+                )
+            except sqlite3.IntegrityError as error:
+                if "devices.organisation_id, devices.external_id" in str(error):
+                    raise HTTPException(409, "Device identifier already exists in this organisation") from error
+                raise
+        return {key: value for key, value in record.items() if key != "organisation_id"}
 
     def passport_record(db: sqlite3.Connection, organisation_id: str, passport_id: str):
         row = db.execute(

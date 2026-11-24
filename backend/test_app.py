@@ -153,7 +153,7 @@ class IdentityTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(db.execute(
                         "SELECT idempotency_key FROM passport_events WHERE id = 'event-1'"
                     ).fetchone()[0], "event-1")
-                    self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 2)
+                    self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 3)
 
     async def test_readings_and_investigations_are_validated_and_tenant_scoped(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -220,6 +220,36 @@ class IdentityTests(unittest.IsolatedAsyncioTestCase):
                     headers=owner, json=investigation,
                 )
                 self.assertEqual(mismatch.status_code, 422)
+
+    async def test_device_registry_is_tenant_scoped_and_never_connects_on_registration(self):
+        with tempfile.TemporaryDirectory() as directory:
+            async with test_client(Path(directory) / "devices.db") as client:
+                async def register(email, name):
+                    response = await client.post("/api/register", json={
+                        "email": email, "password": "a strong passphrase 123", "organisation": name,
+                    })
+                    headers = {"Authorization": f"Bearer {response.json()['access_token']}"}
+                    organisation_id = (await client.get("/api/organisations", headers=headers)).json()[0]["id"]
+                    return headers, organisation_id
+
+                owner, organisation_id = await register("devices@example.org", "Device Farm")
+                other, other_org = await register("other-devices@example.org", "Other Farm")
+                path = f"/api/organisations/{organisation_id}/devices"
+                payload = {
+                    "external_id": "GH1-PROBE-01", "name": "North probe", "device_type": "sensor",
+                    "protocol": "mqtt", "zone": "GH-01 North",
+                }
+                created = await client.post(path, headers=owner, json=payload)
+                self.assertEqual(created.status_code, 201, created.text)
+                self.assertEqual(created.json()["status"], "setup_required")
+                self.assertNotIn("credential", created.json())
+                self.assertEqual((await client.get(path, headers=owner)).json()[0]["external_id"], "GH1-PROBE-01")
+                self.assertEqual((await client.get(path, headers=other)).status_code, 404)
+                self.assertEqual((await client.get(f"/api/organisations/{other_org}/devices", headers=owner)).status_code, 404)
+                duplicate = await client.post(path, headers=owner, json=payload)
+                self.assertEqual(duplicate.status_code, 409)
+                unsupported = await client.post(path, headers=owner, json={**payload, "protocol": "bluetooth"})
+                self.assertEqual(unsupported.status_code, 422)
 
     async def test_registration_sessions_and_organisation_isolation(self):
         with tempfile.TemporaryDirectory() as directory:
