@@ -5,3 +5,7 @@ Initial relational entities: organisations, users, roles, farms, greenhouses, zo
 Later business entities: harvest forecasts, customers, orders, inventory, suppliers, procurement requests, equipment, maintenance, financial transactions, subscription entitlements and AI usage events.
 
 Every tenant-owned record must have an organisation scope. Use foreign keys, UTC timestamps, units, source/provenance references, immutable audit events for consequential decisions, data retention policy and indexes suitable for time-series access. Consider TimescaleDB only after workload and operations justify it; use pgvector only when retrieval needs are established.
+
+## Local identity storage
+
+The Phase 1 API uses SQLite for organisations, accounts, memberships and sessions. Membership has a composite organisation and account key. Organisation queries join membership using the authenticated account obtained from a server-issued token. Account records store salted scrypt hashes. Session records store token digests and expiry times. PostgreSQL and Alembic remain the target for shared deployments.

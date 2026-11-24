@@ -12,7 +12,7 @@
 - Vitest coverage for the demo rules and decision transition guards.
 
 ## Not implemented / not connected
-- Backend/API/database, authentication and tenant isolation.
+- Browser authentication and server-side persistence for farm and decision records.
 - Real-time devices, weather, external datasets, image analysis and AI provider.
 - Validated agronomic models or crop-specific thresholds.
 - Physical equipment control, finance/order integration, verified suppliers and billing.
@@ -20,3 +20,7 @@
 - Scenario-specific simulations, verified business exposure and server-side audit records. Some existing demo displays use illustrative fixtures.
 
 All demo records are illustrative. The app must not be used to make crop treatment, safety or investment decisions.
+
+## Identity API milestone
+
+The local FastAPI service supports registration, organisation onboarding, sign-in, sign-out and membership-scoped organisation access. The React preview continues to run as a browser-local simulation. Browser sign-in integration, tenant-owned farm and decision records, PostgreSQL migrations, email verification, password reset and production rate limits remain pending.

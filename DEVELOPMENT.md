@@ -26,3 +26,15 @@ Keep demo/simulation boundaries visible. Do not add external paid services, send
 
 ## Planned backend
 Create a separate FastAPI service with typed Pydantic contracts, SQLAlchemy models, Alembic migrations and organisation-scoped authorization. Keep scientific formulas in versioned deterministic modules and record source and unit metadata.
+
+## Identity API
+
+Install Python 3.12 dependencies in an isolated environment and start the local API from the repository root.
+
+```bash
+python -m pip install -r backend/requirements-dev.txt
+python -m unittest backend.test_app
+python -m uvicorn backend.app:app --host 127.0.0.1 --port 8000
+```
+
+Open `http://127.0.0.1:8000/docs` for the API explorer. Register with an email, a password of 12 to 128 characters and an organisation name. Use the returned bearer token for organisation reads and logout. The server creates the account and first owner membership in one transaction. SQLite stores data under the ignored `.cultivaiq/` directory by default. Set `CULTIVAIQ_DATABASE` in the server environment to override the path.

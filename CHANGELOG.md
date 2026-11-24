@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Added a local FastAPI identity service with organisation onboarding and membership-scoped access.
 
 - Added simulated inspection records, outcome evaluation, searchable Farm Memory and linked incident timeline events.
 - Added DecisionPassport search, evidence snapshots and guarded lifecycle transitions.

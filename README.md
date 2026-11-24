@@ -26,7 +26,7 @@ A locally runnable React + TypeScript MVP UI with:
 - Farm Memory searches recorded assessments. RootTrace displays the linked decision events.
 - Simulated live sensors and an interactive 2D greenhouse zone map.
 - FarmDNA, FarmShield and FarmFinance MVP foundations, explicitly labelled as in development.
-- Browser-local persistence for demo records. No server, authentication, multi-tenant isolation, physical device control or external AI/weather integration is connected yet.
+- Browser-local persistence for demo records. The demo does not use the identity API, physical device control or external AI/weather integration.
 
 ## Run locally
 
@@ -43,9 +43,11 @@ Use `npm test` for the engine and decision workflow tests.
 
 The existing private [CultivaIQ preview](https://cultivaiq-demo.naidoonikeel5.chatgpt.site) is the visual reference. The intended canonical repository is the private `naidoonikeel5-byte/cultivaiq` GitHub repository.
 
+The optional local identity API supports registration and organisation access. The demo UI still uses browser-local records. See [DEVELOPMENT.md](DEVELOPMENT.md).
+
 ## Technology
 
-React, TypeScript, Vite, Recharts, Lucide icons and custom CSS. The MVP is frontend-only. The planned backend is Python/FastAPI with PostgreSQL; see [ARCHITECTURE.md](ARCHITECTURE.md).
+React, TypeScript, Vite, Recharts, Lucide icons and custom CSS. The demo uses a standalone frontend. The local FastAPI identity service uses SQLite and targets PostgreSQL for shared environments; see [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Product direction
 
