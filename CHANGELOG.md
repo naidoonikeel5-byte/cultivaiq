@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added a membership-scoped NASA POWER daily historical climate query and Weather & Climate workspace with explicit location sharing, source labels and no local response storage.
+
 - Added tenant-scoped FarmDNA tomato profile drafts with threshold range fields and source provenance; drafts are not validated or active in rules.
 - Added Device Management with tenant-scoped device registration and setup-required state for physical protocols; no live connection or command path is enabled.
 - Added all 12 planned demo incident choices and a hypothetical incident-to-RootTrace flow with explicit simulation labels.

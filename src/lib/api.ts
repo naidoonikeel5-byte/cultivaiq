@@ -127,7 +127,23 @@ export type CropProfileRecord = {
   actor_id: string;
 };
 
+export type NasaPowerClimate = {
+  source: string;
+  source_url: string;
+  retrieved_at: string;
+  time_standard: string;
+  location: {latitude:number;longitude:number};
+  units: Record<string,string>;
+  records: Array<{date:string;temperature_mean_c:number|null;temperature_max_c:number|null;temperature_min_c:number|null;precipitation_mm_day:number|null;relative_humidity_pct:number|null}>;
+};
+
 export const cultivaApi = {
+  async getNasaPowerDaily(token:string,organisationId:string,latitude:number,longitude:number,start:string,end:string):Promise<NasaPowerClimate>{
+    return request<NasaPowerClimate>(`/api/organisations/${encodeURIComponent(organisationId)}/climate/nasa-power/daily`,token,{
+      method:'POST',body:JSON.stringify({latitude,longitude,start:start.replaceAll('-',''),end:end.replaceAll('-','')}),
+    });
+  },
+
   async listCropProfiles(token: string, organisationId: string): Promise<CropProfileRecord[]> {
     return request<CropProfileRecord[]>(`/api/organisations/${encodeURIComponent(organisationId)}/crop-profiles`, token);
   },

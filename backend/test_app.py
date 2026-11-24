@@ -3,6 +3,7 @@ import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from httpx import ASGITransport, AsyncClient
 
@@ -289,6 +290,59 @@ class IdentityTests(unittest.IsolatedAsyncioTestCase):
                     **payload, "sources": [{**payload["sources"][0], "url": "javascript:alert(1)"}],
                 })
                 self.assertEqual(invalid_source.status_code, 422)
+
+    async def test_nasa_power_daily_is_validated_tenant_scoped_and_normalized(self):
+        class FakeResponse:
+            def __enter__(self): return self
+            def __exit__(self, *_): return None
+            def read(self):
+                return (b'{"properties":{"parameter":{"T2M":{"20261101":21.5,"20261102":-999},'
+                       b'"T2M_MAX":{"20261101":28},"T2M_MIN":{"20261101":17},'
+                       b'"PRECTOTCORR":{"20261101":1.2},"RH2M":{"20261101":65}}},'
+                       b'"parameters":{"T2M":{"units":"C"}},"header":{"fill_value":-999,'
+                       b'"time_standard":"UTC"},"geometry":{"coordinates":[28.04,-26.2,1500]}}')
+
+        with tempfile.TemporaryDirectory() as directory:
+            async with test_client(Path(directory) / "weather.db") as client:
+                async def register(email, name):
+                    response = await client.post("/api/register", json={
+                        "email": email, "password": "a strong passphrase 123", "organisation": name,
+                    })
+                    headers = {"Authorization": f"Bearer {response.json()['access_token']}"}
+                    organisation_id = (await client.get("/api/organisations", headers=headers)).json()[0]["id"]
+                    return headers, organisation_id
+
+                owner, organisation_id = await register("weather@example.org", "Weather Farm")
+                other, other_org = await register("other-weather@example.org", "Other Weather Farm")
+                path = f"/api/organisations/{organisation_id}/climate/nasa-power/daily"
+                params = {"latitude": -26.2, "longitude": 28.04, "start": "20261101", "end": "20261102"}
+                with patch("backend.app.urllib.request.urlopen", return_value=FakeResponse()) as urlopen:
+                    response = await client.post(path, headers=owner, json=params)
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(response.json()["source"], "NASA POWER Daily API")
+                self.assertEqual(response.json()["records"][0]["temperature_mean_c"], 21.5)
+                self.assertIsNone(response.json()["records"][1]["temperature_mean_c"])
+                self.assertEqual(response.json()["records"][0]["precipitation_mm_day"], 1.2)
+                self.assertIn("time-standard=UTC", urlopen.call_args.args[0].full_url)
+                self.assertEqual((await client.post(path, headers=other, json=params)).status_code, 404)
+                self.assertEqual((await client.post(
+                    f"/api/organisations/{other_org}/climate/nasa-power/daily", headers=owner, json=params,
+                )).status_code, 404)
+                too_long = await client.post(path, headers=owner, json={**params,"start":"20261001"})
+                self.assertEqual(too_long.status_code, 422)
+                self.assertEqual((await client.post(path, json=params)).status_code, 401)
+
+    async def test_api_cors_allows_configured_local_frontend_origin(self):
+        with tempfile.TemporaryDirectory() as directory:
+            async with test_client(Path(directory) / "cors.db") as client:
+                response = await client.options("/api/organisations", headers={
+                    "Origin": "http://localhost:5173",
+                    "Access-Control-Request-Method": "GET",
+                    "Access-Control-Request-Headers": "authorization",
+                })
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.headers.get("access-control-allow-origin"), "http://localhost:5173")
+                self.assertNotIn("access-control-allow-credentials", response.headers)
 
     async def test_registration_sessions_and_organisation_isolation(self):
         with tempfile.TemporaryDirectory() as directory:

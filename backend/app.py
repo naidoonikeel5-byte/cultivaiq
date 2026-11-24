@@ -6,6 +6,9 @@ import secrets
 import sqlite3
 import json
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 from contextlib import asynccontextmanager, closing, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -14,6 +17,7 @@ from uuid import uuid4
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, EmailStr, Field, SecretStr, StringConstraints, field_validator, model_validator
@@ -352,6 +356,60 @@ class CropProfileRecord(CropProfileCreate):
     actor_id: str
 
 
+class NasaPowerQuery(BaseModel):
+    model_config = {"extra": "forbid"}
+    latitude: float = Field(ge=-90, le=90)
+    longitude: float = Field(ge=-180, le=180)
+    start: str = Field(pattern=r"^\d{8}$")
+    end: str = Field(pattern=r"^\d{8}$")
+
+
+def fetch_nasa_power_daily(latitude: float, longitude: float, start: str, end: str) -> dict:
+    params = urllib.parse.urlencode({
+        "parameters": "T2M,T2M_MAX,T2M_MIN,PRECTOTCORR,RH2M",
+        "community": "AG", "longitude": longitude, "latitude": latitude,
+        "start": start, "end": end, "format": "JSON", "time-standard": "UTC",
+    })
+    request = urllib.request.Request(
+        f"https://power.larc.nasa.gov/api/temporal/daily/point?{params}",
+        headers={"Accept": "application/json", "User-Agent": "CultivaIQ/0.1 (agricultural climate context)"},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=15) as response:
+            payload = json.loads(response.read())
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError) as error:
+        raise HTTPException(502, "NASA POWER data is temporarily unavailable") from error
+    properties = payload.get("properties", {})
+    parameters = properties.get("parameter", {})
+    if not isinstance(parameters, dict) or "T2M" not in parameters:
+        raise HTTPException(502, "NASA POWER returned an unexpected response")
+    dates = sorted(parameters["T2M"])
+    units = {key: value.get("units", "") for key, value in payload.get("parameters", {}).items()}
+    fill = payload.get("header", {}).get("fill_value", -999)
+    records = []
+    aliases = {
+        "T2M": "temperature_mean_c", "T2M_MAX": "temperature_max_c",
+        "T2M_MIN": "temperature_min_c", "PRECTOTCORR": "precipitation_mm_day",
+        "RH2M": "relative_humidity_pct",
+    }
+    for day in dates:
+        record = {"date": day}
+        for source_key, alias in aliases.items():
+            raw = parameters.get(source_key, {}).get(day)
+            record[alias] = None if raw is None or float(raw) == float(fill) else float(raw)
+        records.append(record)
+    return {
+        "source": "NASA POWER Daily API",
+        "source_url": "https://power.larc.nasa.gov/docs/services/api/temporal/daily/",
+        "retrieved_at": datetime.now(timezone.utc).isoformat(),
+        "time_standard": payload.get("header", {}).get("time_standard", "UTC"),
+        "location": {"latitude": payload.get("geometry", {}).get("coordinates", [longitude, latitude])[1],
+                     "longitude": payload.get("geometry", {}).get("coordinates", [longitude, latitude])[0]},
+        "units": units,
+        "records": records,
+    }
+
+
 def password_hash(password: SecretStr, salt: bytes) -> bytes:
     return hashlib.scrypt(
         password.get_secret_value().encode(), salt=salt, n=2**17, r=8, p=1,
@@ -410,6 +468,17 @@ def create_app(database: Path) -> FastAPI:
         yield
 
     app = FastAPI(title="CultivaIQ API", lifespan=lifespan)
+    configured_origins = os.environ.get(
+        "CULTIVAIQ_CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173"
+    )
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=[origin.strip() for origin in configured_origins.split(",") if origin.strip()],
+        allow_credentials=False,
+        allow_methods=["GET", "POST", "PUT", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type"],
+        max_age=600,
+    )
 
     @app.exception_handler(RequestValidationError)
     async def invalid_request(_: Request, error: RequestValidationError):
@@ -515,6 +584,24 @@ def create_app(database: Path) -> FastAPI:
                 (organisation_id,),
             ).fetchall()
         return [{**dict(row), "thresholds": json.loads(row["thresholds"]), "sources": json.loads(row["sources"])} for row in rows]
+
+    @app.post("/api/organisations/{organisation_id}/climate/nasa-power/daily")
+    def nasa_power_daily(
+        organisation_id: str,
+        payload: NasaPowerQuery,
+        session: Annotated[sqlite3.Row, Depends(current_session)],
+    ):
+        try:
+            start_date = datetime.strptime(payload.start, "%Y%m%d").date()
+            end_date = datetime.strptime(payload.end, "%Y%m%d").date()
+        except ValueError as error:
+            raise HTTPException(422, "Dates must be valid YYYYMMDD calendar dates") from error
+        today_utc = datetime.now(timezone.utc).date()
+        if start_date > end_date or end_date > today_utc or (end_date - start_date).days > 30:
+            raise HTTPException(422, "Select a past date range of at most 31 days")
+        with connect() as db:
+            membership(db, session["account_id"], organisation_id)
+        return fetch_nasa_power_daily(payload.latitude, payload.longitude, payload.start, payload.end)
 
     @app.post("/api/organisations/{organisation_id}/crop-profiles", response_model=CropProfileRecord, status_code=201)
     def create_crop_profile(

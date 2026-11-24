@@ -28,13 +28,14 @@ A locally runnable React + TypeScript MVP UI with:
 - Twelve selectable hypothetical incidents that create RootTrace scenario records; injected readings and scenario assumptions are labelled and do not represent observed farm events.
 - Device Management registers simulated devices and organisation-scoped physical device setup records; hardware protocols are not connected and no secrets are collected.
 - Live Sensor Monitoring reports reading freshness from timestamps with a 15-minute limit and surfaces suspect/missing/future data; these checks do not establish device connectivity or crop health.
+- Weather & Climate can retrieve NASA POWER daily temperature, precipitation and humidity estimates for user-selected coordinates through the configured local API.
 - FarmDNA stores tomato profile and source-cited threshold drafts per organisation. Draft sources are not verified and draft thresholds do not activate alerts.
 - FarmDNA, FarmShield and FarmFinance MVP foundations, explicitly labelled as in development.
-- Browser-local persistence remains for demo mode. Signed-in organisations can store simulated readings and RootTrace snapshots through the API, alongside DecisionPassport records. Physical device control and external AI/weather integrations are not connected.
+- Browser-local persistence remains for demo mode. Signed-in organisations can store simulated readings, RootTrace snapshots, device registry entries and crop-profile drafts through the API, alongside DecisionPassport records. NASA POWER is queried only on request and results are not persisted. Physical device control, Open-Meteo forecasts and external AI are not connected.
 
 ## Run locally
 
-Set `VITE_API_BASE_URL=http://localhost:8000` in `.env.local` to enable account access and server stored DecisionPassports. Start the API as described in [DEVELOPMENT.md](DEVELOPMENT.md).
+Set `VITE_API_BASE_URL=http://localhost:8000` in `.env.local` to enable account access and server-backed features. Start the API as described in [DEVELOPMENT.md](DEVELOPMENT.md).
 
 Requirements: Node.js 24 and npm.
 
