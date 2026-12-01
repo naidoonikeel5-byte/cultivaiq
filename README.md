@@ -4,6 +4,8 @@
 
 CultivaIQ is an AI-powered agricultural intelligence platform concept for greenhouse and commercial farming. Its first milestone is a tomato greenhouse MVP demonstrating an evidence-led workflow: observe a signal, investigate possible causes, map consequences, compare responses, validate safety, ask the farmer, record the decision and follow up on outcomes.
 
+**[Launch the CultivaIQ browser demo](https://cultivaiq-demo.naidoonikeel5.chatgpt.site)** · [Open the private GitHub source](https://github.com/naidoonikeel5-byte/cultivaiq)
+
 > CultivaIQ was originally conceptualised and created by Nikeel Naidoo. The platform was envisioned to transform agriculture through artificial intelligence, predictive intelligence, agricultural resilience, intelligent decision-making and continuous learning.
 >
 > Founder, original concept creator and project owner: Nikeel Naidoo.
@@ -19,6 +21,7 @@ This is proprietary application code. No open-source licence is granted. Demo fa
 A locally runnable React + TypeScript MVP UI with:
 
 - Command Centre for demo farm status and simulated sensor trends.
+- AI Farm Manager chat with voice input and spoken replies. In the public demo it uses deterministic rules over simulated readings; the optional server-side language-model layer is disabled unless an operator configures a provider.
 - RootTrace investigation review with evidence, uncertainty, competing causes, inspection request and incident timeline.
 - ChainReaction qualitative consequence chain that avoids unsupported yield and revenue estimates.
 - FutureSight scenario comparison with explicit assumptions and limitations.
@@ -31,7 +34,7 @@ A locally runnable React + TypeScript MVP UI with:
 - Weather & Climate can retrieve NASA POWER daily temperature, precipitation and humidity estimates for user-selected coordinates through the configured local API.
 - FarmDNA stores tomato profile and source-cited threshold drafts per organisation. Draft sources are not verified and draft thresholds do not activate alerts.
 - FarmDNA, FarmShield and FarmFinance MVP foundations, explicitly labelled as in development.
-- Browser-local persistence remains for demo mode. Signed-in organisations can store simulated readings, RootTrace snapshots, device registry entries and crop-profile drafts through the API, alongside DecisionPassport records. NASA POWER is queried only on request and results are not persisted. Physical device control, Open-Meteo forecasts and external AI are not connected.
+- Browser-local persistence remains for demo mode. Signed-in organisations can store simulated readings, RootTrace snapshots, device registry entries and crop-profile drafts through the API, alongside DecisionPassport records. NASA POWER is queried only on request and results are not persisted. Physical device control and Open-Meteo forecasts are not connected. The public browser demo may lag the GitHub source while the hosted source repository is synchronized.
 
 ## Run locally
 
@@ -48,13 +51,13 @@ Open the local URL printed by Vite. Use `npm run build` for a production bundle 
 
 Use `npm test` for the engine and decision workflow tests. The API suite runs with `python -m unittest backend.test_app` after installing `backend/requirements-dev.txt`. Set `VITE_API_BASE_URL` in `.env.local` to the running API origin, then restart Vite to enable account sign-in and server-saved DecisionPassports.
 
-The existing private [CultivaIQ preview](https://cultivaiq-demo.naidoonikeel5.chatgpt.site) is the visual reference. The intended canonical repository is the private `naidoonikeel5-byte/cultivaiq` GitHub repository.
+The [CultivaIQ browser demo](https://cultivaiq-demo.naidoonikeel5.chatgpt.site) is a public illustrative preview; it is not connected to a production farm API. The canonical source is the private `naidoonikeel5-byte/cultivaiq` GitHub repository.
 
 The optional local identity API supports registration and organisation access. The demo UI still uses browser-local records. See [DEVELOPMENT.md](DEVELOPMENT.md).
 
 ## Technology
 
-React, TypeScript, Vite, Recharts, Lucide icons and custom CSS. The demo uses browser-local simulation. The optional FastAPI service supports accounts, organisations and persistent DecisionPassports with an append-only event history. Set `VITE_API_BASE_URL` to the API origin to use it. See [DEVELOPMENT.md](DEVELOPMENT.md).
+React, TypeScript, Vite, Recharts, Lucide icons and custom CSS. The demo uses browser-local simulation. The optional FastAPI service supports accounts, organisations, FarmBrain questions and persistent DecisionPassports with an append-only event history. The FarmBrain language layer can use an operator-configured OpenAI-compatible endpoint; it is off by default. See [DEVELOPMENT.md](DEVELOPMENT.md) and [docs/ai-architecture.md](docs/ai-architecture.md).
 
 ## Product direction
 

@@ -32,6 +32,7 @@ export type MemoryEntry = {
 export type OrganisationMember = {account_id:string;email:string;role:'owner'|'manager'|'agronomist'|'member'};
 export type OrganisationRole = OrganisationMember['role'];
 export type CropEvidenceRecord = {id:string;profile_id:string;category:'permission'|'qualification'|'verification';original_filename:string;size_bytes:number;sha256:string;content_type:'application/pdf';uploader_account_id:string;created_at:string};
+export type FarmBrainReply = {answer:string;mode:'rules'|'rules+language-model';model:string|null;evidence:string[];actions:string[];uncertainty:string;provider_disclosure:string|null};
 
 async function request<T>(path: string, token: string, init?: RequestInit): Promise<T> {
   if (!baseUrl) throw new Error('Set VITE_API_BASE_URL to connect to the CultivaIQ API.');
@@ -165,6 +166,9 @@ export type NasaPowerClimate = {
 };
 
 export const cultivaApi = {
+  async askFarmBrain(token:string,organisationId:string,question:string):Promise<FarmBrainReply>{
+    return request<FarmBrainReply>(`/api/organisations/${encodeURIComponent(organisationId)}/farmbrain/chat`,token,{method:'POST',body:JSON.stringify({question})});
+  },
   async listOrganisationMembers(token:string,organisationId:string):Promise<OrganisationMember[]>{
     return request<OrganisationMember[]>(`/api/organisations/${encodeURIComponent(organisationId)}/members`,token);
   },

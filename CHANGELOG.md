@@ -30,5 +30,8 @@
 - Marked unconnected and unvalidated features as in development or illustrative.
 # Unreleased
 
+- Added FarmBrain chat with deterministic evidence-based answers over simulated readings, optional authenticated API support and browser speech input/output.
+- Added optional server-side OpenAI-compatible language phrasing with bounded context, token/time limits and rules-only fallback; provider credentials stay on the API server and the feature is disabled by default.
+- Added a one-click browser demo link to README for investor and buyer viewing.
 - Added tenant-scoped private PDF evidence uploads for FarmDNA reviews and internal qualification checks, with 5 MiB limit, random private filenames, SHA-256 metadata, protected downloads, and deletion only while unlinked.
 - Documented local-only storage and lack of malware scanning/content validation; added API and UI coverage for evidence attachments.

@@ -1,6 +1,7 @@
 # Development status — 2026-12-01
 
 ## Working in the local MVP
+- AI Farm Manager has typed chat, browser voice input and spoken replies. Browser demo mode uses deterministic checks over simulated readings and returns traceable evidence, possible verification steps and uncertainty. The authenticated API can evaluate tenant-scoped readings; a server-configured OpenAI-compatible language layer is optional, disabled by default and unconfigured in the hosted demo.
 - Responsive React/TypeScript command centre and navigation.
 - Demo sensor readings persisted in browser local storage.
 - Simulated refresh flow and qualitative RootTrace case generation.
@@ -18,7 +19,7 @@
 
 ## Not implemented / not connected
 - Farm and greenhouse management records beyond the current organisation, simulated readings and RootTrace snapshots; production database deployment.
-- Real-time hardware ingestion, Open-Meteo forecasts, external plant datasets, image analysis and AI provider.
+- Real-time hardware ingestion, Open-Meteo forecasts, external plant datasets, image analysis and a configured/validated production AI provider.
 - External agricultural knowledge ingestion, qualified review workflow, active crop-specific thresholds and image analysis. Candidate ARC, FAO and Wageningen references have been reviewed for relevance, but no material is cleared for commercial ingestion; see `docs/agricultural-knowledge.md`.
 - Physical equipment control, finance/order integration, verified suppliers and billing.
 - Browser workflow automation and CI.

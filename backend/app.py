@@ -22,6 +22,8 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, EmailStr, Field, SecretStr, StringConstraints, field_validator, model_validator
 
+from backend.farmbrain import assess_farm_question
+
 INSPECTION_ACTIONS = {
     "Inspect substrate and verify probe reading", "Check vent position and inspect leaves",
     "Confirm irrigation line and flow meter", "Record a manual plant health observation",
@@ -350,6 +352,11 @@ class ReadingCreate(BaseModel):
 class ReadingRecord(ReadingCreate):
     id: str
     actor_id: str
+
+
+class FarmBrainQuestion(BaseModel):
+    model_config = {"extra": "forbid"}
+    question: Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=1000)]
 
 
 class InvestigationSnapshot(BaseModel):
@@ -1380,6 +1387,21 @@ def create_app(database: Path) -> FastAPI:
                 )),
             )
             return {key: value for key, value in record.items() if key != "organisation_id"}
+
+    @app.post("/api/organisations/{organisation_id}/farmbrain/chat")
+    def farmbrain_chat(
+        organisation_id: str,
+        payload: FarmBrainQuestion,
+        session: Annotated[sqlite3.Row, Depends(current_session)],
+    ):
+        with connect() as db:
+            membership(db, session["account_id"], organisation_id)
+            rows = db.execute(
+                """SELECT zone, temperature, humidity, moisture, ec, quality, source, observed_at
+                   FROM readings WHERE organisation_id = ? ORDER BY observed_at DESC, id LIMIT 24""",
+                (organisation_id,),
+            ).fetchall()
+        return assess_farm_question(payload.question, [dict(row) for row in rows])
 
     @app.get("/api/organisations/{organisation_id}/investigations", response_model=list[InvestigationRecord])
     def list_investigations(

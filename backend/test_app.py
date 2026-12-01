@@ -8,6 +8,7 @@ from unittest.mock import patch
 from httpx import ASGITransport, AsyncClient
 
 from backend.app import create_app
+from backend.farmbrain import assess_farm_question
 
 
 @asynccontextmanager
@@ -19,6 +20,37 @@ async def api_client(database):
 
 
 class IdentityTests(unittest.IsolatedAsyncioTestCase):
+    async def test_farmbrain_uses_tenant_readings_and_returns_traceable_rules(self):
+        with tempfile.TemporaryDirectory() as directory:
+            async with api_client(Path(directory) / "farmbrain.db") as client:
+                async def register(email, name):
+                    response = await client.post("/api/register", json={
+                        "email": email, "password": "a strong passphrase 123", "organisation": name,
+                    })
+                    headers = {"Authorization": f"Bearer {response.json()['access_token']}"}
+                    organisation_id = (await client.get("/api/organisations", headers=headers)).json()[0]["id"]
+                    return headers, organisation_id
+
+                owner, organisation_id = await register("farmbrain@example.org", "Tomato Farm")
+                outsider, other_org = await register("farmbrain-outsider@example.org", "Other Farm")
+                endpoint = f"/api/organisations/{organisation_id}/farmbrain/chat"
+                self.assertEqual((await client.post(endpoint, headers=owner, json={"question":"What is happening?"})).status_code, 200)
+                self.assertEqual((await client.post(endpoint, json={"question":"What is happening?"})).status_code, 401)
+                self.assertEqual((await client.post(f"/api/organisations/{other_org}/farmbrain/chat", headers=outsider, json={"question":"What is happening?"})).json()["evidence"], [])
+                await client.post(f"/api/organisations/{organisation_id}/readings", headers=owner, json={
+                    "zone":"GH-01 North", "temperature":31.5, "humidity":70, "moisture":32,
+                    "ec":2.2, "quality":"valid", "source":"simulated", "observed_at":"2026-12-01T10:00:00Z",
+                })
+                answer = await client.post(endpoint, headers=owner, json={"question":"What could be happening?"})
+                self.assertEqual(answer.status_code, 200, answer.text)
+                result = answer.json()
+                self.assertEqual(result["mode"], "rules")
+                self.assertIn("do not confirm a diagnosis", result["answer"])
+                self.assertIn("GH-01 North", result["evidence"][0])
+                self.assertTrue(result["actions"])
+                self.assertIn("simulated", result["evidence"][0])
+                self.assertEqual((await client.post(endpoint, headers=owner, json={"question":"x"})).status_code, 422)
+
     async def test_passports_are_tenant_scoped_and_events_are_append_only(self):
         with tempfile.TemporaryDirectory() as directory:
             async with api_client(Path(directory) / "identity.db") as client:

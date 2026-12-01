@@ -6,6 +6,10 @@ Before production: harden server-side authentication and organisation-level auth
 
 Never commit API keys, credentials, access tokens or private farm records. Report suspected vulnerabilities privately to the project owner.
 
+## FarmBrain and browser speech
+
+FarmBrain's public demo uses local deterministic rules only. The optional server-side language layer is off unless the API operator sets `CULTIVAIQ_AI_PROVIDER_BASE_URL`, `CULTIVAIQ_AI_MODEL` and `CULTIVAIQ_AI_API_KEY`. Keep the key server-side; never use a `VITE_*` variable for it. If enabled, each question and up to four latest readings are transmitted to the selected provider. Review the provider's privacy and retention terms before enabling it. Responses are advisory prose over deterministic checks and cannot authorize equipment. Browser speech recognition may send audio to the browser vendor for transcription; the interface discloses this and text input remains available.
+
 ## Local identity service
 
 The API uses salted scrypt password hashes and revocable, eight-hour bearer sessions. Treat local database files and bearer tokens as private. Run the development API on loopback. Public deployment requires TLS, rate limits on identity endpoints, production secret handling and a reviewed browser session design.
