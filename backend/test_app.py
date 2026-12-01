@@ -162,7 +162,7 @@ class IdentityTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(db.execute(
                         "SELECT idempotency_key FROM passport_events WHERE id = 'event-1'"
                     ).fetchone()[0], "event-1")
-                    self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 9)
+                    self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 10)
 
     async def test_readings_and_investigations_are_validated_and_tenant_scoped(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -334,12 +334,33 @@ class IdentityTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(created.json()["sources"][0]["publisher"], "Farm agronomist")
                 self.assertEqual((await client.get(path, headers=owner)).json()[0]["id"], created.json()["id"])
                 review_path = f"{path}/{created.json()['id']}/reviews"
+                upload_path = f"{path}/{created.json()['id']}/evidence"
+                permission_file = await client.put(f"{upload_path}/permission", headers={**owner,"Content-Type":"application/pdf","X-File-Name":"..%2Fpermission.pdf"}, content=b"%PDF-1.7\nprivate permission evidence\n%%EOF\n")
+                self.assertEqual(permission_file.status_code, 201, permission_file.text)
+                self.assertEqual(permission_file.json()["original_filename"], "permission.pdf")
+                qualification_file = await client.put(f"{upload_path}/qualification", headers={**other,"Content-Type":"application/pdf","X-File-Name":"qualification.pdf"}, content=b"%PDF-1.7\nprivate qualification evidence\n%%EOF\n")
+                self.assertEqual(qualification_file.status_code, 201, qualification_file.text)
+                verify_file = await client.put(f"{upload_path}/verification", headers={**verifier,"Content-Type":"application/pdf","X-File-Name":"check.pdf"}, content=b"%PDF-1.7\nprivate verifier evidence\n%%EOF\n")
+                self.assertEqual(verify_file.status_code, 201, verify_file.text)
+                self.assertEqual((await client.get(f"{upload_path}/{permission_file.json()['id']}", headers=owner)).headers["cache-control"], "private, no-store")
+                download = await client.get(f"{upload_path}/{permission_file.json()['id']}", headers=owner)
+                self.assertEqual(download.content, b"%PDF-1.7\nprivate permission evidence\n%%EOF\n")
+                self.assertEqual((await client.put(f"{upload_path}/permission", headers={**owner,"Content-Type":"application/pdf","X-File-Name":"bad.pdf"}, content=b"not a pdf")).status_code, 422)
+                self.assertEqual((await client.put(f"{upload_path}/permission", headers={**owner,"Content-Type":"text/plain","X-File-Name":"bad.pdf"}, content=b"x")).status_code, 415)
+                self.assertEqual((await client.put(f"{upload_path}/permission", headers={**owner,"Content-Type":"application/pdf","X-File-Name":"large.pdf"}, content=b"%PDF-"+b"x"*(5*1024*1024))).status_code, 413)
+                self.assertEqual((await client.get(f"/api/organisations/{other_org}/crop-profiles/{created.json()['id']}/evidence/{permission_file.json()['id']}", headers=other)).status_code, 404)
+                member_account = added_verifier.json()['account_id']
+                self.assertEqual((await client.put(f"{members_path}/{member_account}/role", headers=owner, json={"role":"member"})).status_code, 200)
+                self.assertEqual((await client.put(f"{upload_path}/permission", headers={**verifier,"Content-Type":"application/pdf","X-File-Name":"denied.pdf"}, content=b"%PDF-1.7\n%%EOF")).status_code, 403)
+                self.assertEqual((await client.put(f"{members_path}/{member_account}/role", headers=owner, json={"role":"agronomist"})).status_code, 200)
                 review_payload = {
                     "outcome": "permission_claim_recorded",
                     "notes": "Permission record and qualification evidence supplied for internal review.",
                     "permission_evidence_reference": "legal-docs/permission-email-2026-11",
                     "qualification_claim": "Diploma in horticulture; greenhouse crop advisory experience",
                     "qualification_evidence_reference": "private-credentials/credential-doc-77",
+                    "permission_evidence_file_id": permission_file.json()["id"],
+                    "qualification_evidence_file_id": qualification_file.json()["id"],
                 }
                 rejected_qualification = await client.post(review_path, headers=owner, json=review_payload)
                 self.assertEqual(rejected_qualification.status_code, 403)
@@ -350,15 +371,19 @@ class IdentityTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(review.json()["permission_evidence_reference"], "legal-docs/permission-email-2026-11")
                 self.assertEqual(review.json()["qualification_claim"], "Diploma in horticulture; greenhouse crop advisory experience")
                 self.assertEqual(review.json()["qualification_evidence_reference"], "private-credentials/credential-doc-77")
+                self.assertEqual(review.json()["permission_evidence_file_id"], permission_file.json()["id"])
                 verification_path = f"{review_path}/{review.json()['id']}/qualification-verifications"
                 verification = await client.post(verification_path, headers=verifier, json={
                     "outcome": "verified_by_org_member", "evidence_reference": "registrar-check/record-009",
                     "notes": "Second account recorded a check against the supplied credential record.",
+                    "evidence_file_id": verify_file.json()["id"],
                 })
                 self.assertEqual(verification.status_code, 201, verification.text)
                 self.assertEqual(verification.json()["reviewer_account_id"], added_reviewer.json()["account_id"])
                 self.assertNotEqual(verification.json()["verifier_account_id"], verification.json()["reviewer_account_id"])
                 self.assertEqual(verification.json()["verifier_email"], "verifier@example.org")
+                self.assertEqual(verification.json()["evidence_file_id"], verify_file.json()["id"])
+                self.assertEqual((await client.delete(f"{upload_path}/{permission_file.json()['id']}", headers=owner)).status_code, 409)
                 profile_after_verification = (await client.get(path, headers=owner)).json()[0]
                 self.assertEqual(profile_after_verification["reviews"][0]["verifications"], [verification.json()])
                 self.assertEqual((await client.put(f"{members_path}/{added_verifier.json()['account_id']}/role", headers=owner, json={

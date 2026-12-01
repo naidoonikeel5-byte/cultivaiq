@@ -28,3 +28,7 @@
 - Established private-proprietary project foundation and Nikeel Naidoo attribution.
 - Added responsive demo Command Centre, sensor simulator, RootTrace investigations, FutureSight comparison, DecisionPassport approvals and 2D Farm Digital Twin.
 - Marked unconnected and unvalidated features as in development or illustrative.
+# Unreleased
+
+- Added tenant-scoped private PDF evidence uploads for FarmDNA reviews and internal qualification checks, with 5 MiB limit, random private filenames, SHA-256 metadata, protected downloads, and deletion only while unlinked.
+- Documented local-only storage and lack of malware scanning/content validation; added API and UI coverage for evidence attachments.

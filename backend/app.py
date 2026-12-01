@@ -18,7 +18,7 @@ from uuid import uuid4
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, EmailStr, Field, SecretStr, StringConstraints, field_validator, model_validator
 
@@ -27,6 +27,7 @@ INSPECTION_ACTIONS = {
     "Confirm irrigation line and flow meter", "Record a manual plant health observation",
 }
 SESSION_SECONDS = 8 * 60 * 60
+MAX_CROP_EVIDENCE_BYTES = 5 * 1024 * 1024
 bearer = HTTPBearer(auto_error=False)
 OrganisationName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
 
@@ -164,6 +165,21 @@ CREATE TABLE IF NOT EXISTS crop_profiles (
 );
 CREATE INDEX IF NOT EXISTS crop_profiles_tenant_created
     ON crop_profiles(organisation_id, created_at DESC, id);
+CREATE TABLE IF NOT EXISTS crop_evidence_files (
+    id TEXT PRIMARY KEY,
+    organisation_id TEXT NOT NULL REFERENCES organisations(id),
+    profile_id TEXT NOT NULL REFERENCES crop_profiles(id),
+    category TEXT NOT NULL CHECK (category IN ('permission', 'qualification', 'verification')),
+    original_filename TEXT NOT NULL,
+    storage_key TEXT NOT NULL UNIQUE,
+    size_bytes INTEGER NOT NULL CHECK (size_bytes BETWEEN 1 AND 5242880),
+    sha256 TEXT NOT NULL,
+    content_type TEXT NOT NULL CHECK (content_type = 'application/pdf'),
+    uploader_account_id TEXT NOT NULL REFERENCES accounts(id),
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS crop_evidence_files_tenant_profile
+    ON crop_evidence_files(organisation_id, profile_id, created_at, id);
 CREATE TABLE IF NOT EXISTS crop_profile_reviews (
     id TEXT PRIMARY KEY,
     organisation_id TEXT NOT NULL REFERENCES organisations(id),
@@ -174,6 +190,8 @@ CREATE TABLE IF NOT EXISTS crop_profile_reviews (
     permission_evidence_reference TEXT NOT NULL DEFAULT '',
     qualification_claim TEXT NOT NULL DEFAULT '',
     qualification_evidence_reference TEXT NOT NULL DEFAULT '',
+    permission_evidence_file_id TEXT REFERENCES crop_evidence_files(id),
+    qualification_evidence_file_id TEXT REFERENCES crop_evidence_files(id),
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS crop_profile_reviews_tenant_profile
@@ -195,6 +213,7 @@ CREATE TABLE IF NOT EXISTS crop_qualification_verifications (
     verifier_account_id TEXT NOT NULL REFERENCES accounts(id),
     outcome TEXT NOT NULL CHECK (outcome IN ('verified_by_org_member', 'not_verified')),
     evidence_reference TEXT NOT NULL DEFAULT '',
+    evidence_file_id TEXT REFERENCES crop_evidence_files(id),
     notes TEXT NOT NULL,
     created_at TEXT NOT NULL,
     CHECK (reviewer_account_id <> verifier_account_id)
@@ -431,11 +450,24 @@ class CropProfileCreate(BaseModel):
         return self
 
 
+class CropEvidenceRecord(BaseModel):
+    id: str
+    profile_id: str
+    category: str
+    original_filename: str
+    size_bytes: int
+    sha256: str
+    content_type: str
+    uploader_account_id: str
+    created_at: str
+
+
 class CropProfileRecord(CropProfileCreate):
     id: str
     created_at: str
     actor_id: str
     reviews: list["CropProfileReviewRecord"] = Field(default_factory=list)
+    evidence_files: list[CropEvidenceRecord] = Field(default_factory=list)
 
 
 class CropProfileReviewCreate(BaseModel):
@@ -445,6 +477,8 @@ class CropProfileReviewCreate(BaseModel):
     permission_evidence_reference: Annotated[str, StringConstraints(strip_whitespace=True, max_length=240)] = ""
     qualification_claim: Annotated[str, StringConstraints(strip_whitespace=True, max_length=300)] = ""
     qualification_evidence_reference: Annotated[str, StringConstraints(strip_whitespace=True, max_length=240)] = ""
+    permission_evidence_file_id: str | None = Field(default=None, max_length=80)
+    qualification_evidence_file_id: str | None = Field(default=None, max_length=80)
 
     @field_validator("permission_evidence_reference")
     @classmethod
@@ -462,8 +496,10 @@ class CropProfileReviewCreate(BaseModel):
 
     @model_validator(mode="after")
     def permission_claim_has_reference(self):
-        if self.outcome == "permission_claim_recorded" and len(self.permission_evidence_reference) < 2:
+        if self.outcome == "permission_claim_recorded" and len(self.permission_evidence_reference) < 2 and not self.permission_evidence_file_id:
             raise ValueError("Provide the private evidence record ID or explain the permission record")
+        if self.qualification_claim and len(self.qualification_evidence_reference) < 2 and not self.qualification_evidence_file_id:
+            raise ValueError("Provide a private credential reference or upload a qualification evidence file")
         return self
 
 
@@ -480,6 +516,7 @@ class CropQualificationVerificationCreate(BaseModel):
     model_config = {"extra": "forbid"}
     outcome: str = Field(pattern=r"^(verified_by_org_member|not_verified)$")
     evidence_reference: Annotated[str, StringConstraints(strip_whitespace=True, max_length=240)] = ""
+    evidence_file_id: str | None = Field(default=None, max_length=80)
     notes: Annotated[str, StringConstraints(strip_whitespace=True, min_length=10, max_length=2000)]
 
     @field_validator("evidence_reference")
@@ -491,7 +528,7 @@ class CropQualificationVerificationCreate(BaseModel):
 
     @model_validator(mode="after")
     def verified_outcome_has_reference(self):
-        if self.outcome == "verified_by_org_member" and len(self.evidence_reference) < 2:
+        if self.outcome == "verified_by_org_member" and len(self.evidence_reference) < 2 and not self.evidence_file_id:
             raise ValueError("Provide the private credential-check record reference")
         return self
 
@@ -584,7 +621,7 @@ def valid_timestamp(value: str) -> str:
 def migrate_database(db: sqlite3.Connection) -> None:
     """Apply additive local SQLite migrations."""
     version = db.execute("PRAGMA user_version").fetchone()[0]
-    if version > 9:
+    if version > 10:
         raise RuntimeError(f"Database schema version {version} is newer than this application")
     columns = {row["name"] for row in db.execute("PRAGMA table_info(passport_events)")}
     if "idempotency_key" not in columns:
@@ -603,6 +640,13 @@ def migrate_database(db: sqlite3.Connection) -> None:
         db.execute("ALTER TABLE crop_profile_reviews ADD COLUMN qualification_claim TEXT NOT NULL DEFAULT ''")
     if "qualification_evidence_reference" not in review_columns:
         db.execute("ALTER TABLE crop_profile_reviews ADD COLUMN qualification_evidence_reference TEXT NOT NULL DEFAULT ''")
+    if "permission_evidence_file_id" not in review_columns:
+        db.execute("ALTER TABLE crop_profile_reviews ADD COLUMN permission_evidence_file_id TEXT REFERENCES crop_evidence_files(id)")
+    if "qualification_evidence_file_id" not in review_columns:
+        db.execute("ALTER TABLE crop_profile_reviews ADD COLUMN qualification_evidence_file_id TEXT REFERENCES crop_evidence_files(id)")
+    verification_columns = {row["name"] for row in db.execute("PRAGMA table_info(crop_qualification_verifications)")}
+    if "evidence_file_id" not in verification_columns:
+        db.execute("ALTER TABLE crop_qualification_verifications ADD COLUMN evidence_file_id TEXT REFERENCES crop_evidence_files(id)")
     membership_sql = db.execute(
         "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'memberships'"
     ).fetchone()["sql"]
@@ -619,10 +663,14 @@ def migrate_database(db: sqlite3.Connection) -> None:
         db.execute("INSERT INTO memberships SELECT organisation_id, account_id, role FROM memberships_legacy")
         db.execute("DROP TABLE memberships_legacy")
         db.execute("CREATE INDEX memberships_account ON memberships(account_id)")
-    db.execute("PRAGMA user_version = 9")
+    db.execute("PRAGMA user_version = 10")
 
 
 def create_app(database: Path) -> FastAPI:
+    private_upload_root = Path(
+        os.environ.get("CULTIVAIQ_PRIVATE_UPLOAD_DIR", str(database.parent / "private_uploads"))
+    ).expanduser()
+
     @contextmanager
     def connect():
         with closing(sqlite3.connect(database, timeout=10)) as db:
@@ -648,10 +696,22 @@ def create_app(database: Path) -> FastAPI:
         CORSMiddleware,
         allow_origins=[origin.strip() for origin in configured_origins.split(",") if origin.strip()],
         allow_credentials=False,
-        allow_methods=["GET", "POST", "PUT", "OPTIONS"],
-        allow_headers=["Authorization", "Content-Type"],
+        allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type", "X-File-Name"],
         max_age=600,
     )
+
+    @app.middleware("http")
+    async def limit_crop_evidence_body(request: Request, call_next):
+        if request.method == "PUT" and "/crop-profiles/" in request.url.path and "/evidence/" in request.url.path:
+            length = request.headers.get("content-length")
+            if length:
+                try:
+                    if int(length) > MAX_CROP_EVIDENCE_BYTES:
+                        return JSONResponse({"detail": "Evidence PDF exceeds the 5 MiB limit"}, status_code=413)
+                except ValueError:
+                    return JSONResponse({"detail": "Invalid Content-Length"}, status_code=400)
+        return await call_next(request)
 
     @app.exception_handler(RequestValidationError)
     async def invalid_request(_: Request, error: RequestValidationError):
@@ -757,6 +817,181 @@ def create_app(database: Path) -> FastAPI:
             raise HTTPException(403, "Your organisation role does not allow this action")
         return row
 
+    def evidence_file_record(row: sqlite3.Row | dict) -> dict:
+        return {key: row[key] for key in (
+            "id", "profile_id", "category", "original_filename", "size_bytes", "sha256",
+            "content_type", "uploader_account_id", "created_at",
+        )}
+
+    def require_profile_evidence_file(
+        db: sqlite3.Connection,
+        file_id: str | None,
+        organisation_id: str,
+        profile_id: str,
+        category: str,
+    ):
+        if not file_id:
+            return None
+        row = db.execute(
+            """SELECT id FROM crop_evidence_files
+               WHERE id = ? AND organisation_id = ? AND profile_id = ? AND category = ?""",
+            (file_id, organisation_id, profile_id, category),
+        ).fetchone()
+        if row is None:
+            raise HTTPException(422, f"The selected file is not an organisation-scoped {category} evidence document for this profile")
+        return row
+
+    @app.put(
+        "/api/organisations/{organisation_id}/crop-profiles/{profile_id}/evidence/{category}",
+        response_model=CropEvidenceRecord,
+        status_code=201,
+    )
+    async def upload_crop_evidence(
+        organisation_id: str,
+        profile_id: str,
+        category: str,
+        request: Request,
+        session: Annotated[sqlite3.Row, Depends(current_session)],
+    ):
+        if category not in {"permission", "qualification", "verification"}:
+            raise HTTPException(422, "Evidence category must be permission, qualification or verification")
+        if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/pdf":
+            raise HTTPException(415, "Only PDF evidence documents are accepted")
+        content_length = request.headers.get("content-length")
+        if content_length:
+            try:
+                if int(content_length) > MAX_CROP_EVIDENCE_BYTES:
+                    raise HTTPException(413, "Evidence PDF exceeds the 5 MiB limit")
+            except ValueError as error:
+                raise HTTPException(400, "Invalid Content-Length") from error
+        raw_filename = urllib.parse.unquote(request.headers.get("x-file-name", "evidence.pdf"))
+        filename = raw_filename.replace("\\", "/").split("/")[-1]
+        filename = "".join(character for character in filename if character.isprintable() and character not in "/\\")
+        filename = filename.strip(" .")[:120]
+        if not filename or not filename.lower().endswith(".pdf"):
+            raise HTTPException(422, "Evidence filename must end in .pdf")
+        with connect() as db:
+            role = require_role(db, session["account_id"], organisation_id, {"owner", "manager", "agronomist"})
+            profile = db.execute(
+                "SELECT 1 FROM crop_profiles WHERE id = ? AND organisation_id = ?",
+                (profile_id, organisation_id),
+            ).fetchone()
+            if profile is None:
+                raise HTTPException(404, "Crop profile not found")
+
+        private_upload_root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        try:
+            os.chmod(private_upload_root, 0o700)
+        except OSError:
+            pass
+        file_id = str(uuid4())
+        storage_key = f"{uuid4().hex}.pdf"
+        temporary_path = private_upload_root / f".{storage_key}.tmp"
+        final_path = private_upload_root / storage_key
+        size_bytes = 0
+        digest = hashlib.sha256()
+        signature = bytearray()
+        tail = bytearray()
+        try:
+            descriptor = os.open(temporary_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            with os.fdopen(descriptor, "wb") as destination:
+                async for chunk in request.stream():
+                    if not chunk:
+                        continue
+                    size_bytes += len(chunk)
+                    if size_bytes > MAX_CROP_EVIDENCE_BYTES:
+                        raise HTTPException(413, "Evidence PDF exceeds the 5 MiB limit")
+                    if len(signature) < 5:
+                        signature.extend(chunk[:5 - len(signature)])
+                    tail.extend(chunk)
+                    if len(tail) > 64:
+                        del tail[:-64]
+                    digest.update(chunk)
+                    destination.write(chunk)
+            if size_bytes == 0 or not bytes(signature).startswith(b"%PDF-") or b"%%EOF" not in bytes(tail):
+                raise HTTPException(422, "The uploaded file is not a complete PDF document")
+            os.replace(temporary_path, final_path)
+            record = {
+                "id": file_id, "organisation_id": organisation_id, "profile_id": profile_id,
+                "category": category, "original_filename": filename, "storage_key": storage_key,
+                "size_bytes": size_bytes, "sha256": digest.hexdigest(), "content_type": "application/pdf",
+                "uploader_account_id": session["account_id"], "created_at": datetime.now(timezone.utc).isoformat(),
+            }
+            with connect() as db:
+                db.execute(
+                    """INSERT INTO crop_evidence_files
+                       (id, organisation_id, profile_id, category, original_filename, storage_key,
+                        size_bytes, sha256, content_type, uploader_account_id, created_at)
+                       VALUES (:id, :organisation_id, :profile_id, :category, :original_filename, :storage_key,
+                               :size_bytes, :sha256, :content_type, :uploader_account_id, :created_at)""",
+                    record,
+                )
+            return evidence_file_record(record)
+        except Exception:
+            temporary_path.unlink(missing_ok=True)
+            final_path.unlink(missing_ok=True)
+            raise
+
+    @app.get(
+        "/api/organisations/{organisation_id}/crop-profiles/{profile_id}/evidence/{file_id}",
+        response_class=FileResponse,
+    )
+    def download_crop_evidence(
+        organisation_id: str,
+        profile_id: str,
+        file_id: str,
+        session: Annotated[sqlite3.Row, Depends(current_session)],
+    ):
+        with connect() as db:
+            require_role(db, session["account_id"], organisation_id, {"owner", "manager", "agronomist"})
+            row = db.execute(
+                """SELECT storage_key, original_filename FROM crop_evidence_files
+                   WHERE id = ? AND profile_id = ? AND organisation_id = ?""",
+                (file_id, profile_id, organisation_id),
+            ).fetchone()
+        if row is None:
+            raise HTTPException(404, "Evidence document not found")
+        path = private_upload_root / row["storage_key"]
+        if not path.is_file():
+            raise HTTPException(404, "Evidence document is unavailable")
+        return FileResponse(
+            path,
+            media_type="application/pdf",
+            filename=row["original_filename"],
+            content_disposition_type="attachment",
+            headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"},
+        )
+
+    @app.delete("/api/organisations/{organisation_id}/crop-profiles/{profile_id}/evidence/{file_id}", status_code=204)
+    def delete_unlinked_crop_evidence(
+        organisation_id: str,
+        profile_id: str,
+        file_id: str,
+        session: Annotated[sqlite3.Row, Depends(current_session)],
+    ):
+        with connect() as db:
+            role = require_role(db, session["account_id"], organisation_id, {"owner", "manager", "agronomist"})
+            row = db.execute(
+                """SELECT storage_key, uploader_account_id FROM crop_evidence_files
+                   WHERE id = ? AND profile_id = ? AND organisation_id = ?""",
+                (file_id, profile_id, organisation_id),
+            ).fetchone()
+            if row is None:
+                raise HTTPException(404, "Evidence document not found")
+            if role["role"] not in {"owner", "manager"} and row["uploader_account_id"] != session["account_id"]:
+                raise HTTPException(403, "Only the uploader or an owner/manager can remove unlinked evidence")
+            attached = db.execute(
+                """SELECT 1 FROM crop_profile_reviews
+                   WHERE permission_evidence_file_id = ? OR qualification_evidence_file_id = ?
+                   UNION ALL SELECT 1 FROM crop_qualification_verifications WHERE evidence_file_id = ? LIMIT 1""",
+                (file_id, file_id, file_id),
+            ).fetchone()
+            if attached:
+                raise HTTPException(409, "Evidence attached to an audit record cannot be removed")
+            db.execute("DELETE FROM crop_evidence_files WHERE id = ?", (file_id,))
+        (private_upload_root / row["storage_key"]).unlink(missing_ok=True)
+        return Response(status_code=204)
+
     @app.get("/api/organisations/{organisation_id}/members", response_model=list[OrganisationMember])
     def list_organisation_members(
         organisation_id: str,
@@ -847,7 +1082,8 @@ def create_app(database: Path) -> FastAPI:
             ).fetchall()
             reviews = db.execute(
                 """SELECT r.id, r.profile_id, r.outcome, r.notes, r.permission_evidence_reference,
-                          r.qualification_claim, r.qualification_evidence_reference, r.reviewer_account_id,
+                          r.permission_evidence_file_id, r.qualification_claim, r.qualification_evidence_reference,
+                          r.qualification_evidence_file_id, r.reviewer_account_id,
                           a.email AS reviewer_email, r.created_at
                    FROM crop_profile_reviews r JOIN accounts a ON a.id = r.reviewer_account_id
                    WHERE r.organisation_id = ? ORDER BY r.created_at, r.id""",
@@ -855,12 +1091,22 @@ def create_app(database: Path) -> FastAPI:
             ).fetchall() if role["role"] in {"owner", "manager", "agronomist"} else []
             verifications = db.execute(
                 """SELECT v.id, v.profile_id, v.source_review_id, v.outcome, v.evidence_reference, v.notes,
+                          v.evidence_file_id,
                           v.reviewer_account_id, v.verifier_account_id, a.email AS verifier_email, v.created_at
                    FROM crop_qualification_verifications v JOIN accounts a ON a.id = v.verifier_account_id
                    WHERE v.organisation_id = ? ORDER BY v.created_at, v.id""",
                 (organisation_id,),
             ).fetchall() if role["role"] in {"owner", "manager", "agronomist"} else []
+            evidence_rows = db.execute(
+                """SELECT id, profile_id, category, original_filename, size_bytes, sha256, content_type,
+                          uploader_account_id, created_at FROM crop_evidence_files
+                   WHERE organisation_id = ? ORDER BY created_at, id""",
+                (organisation_id,),
+            ).fetchall() if role["role"] in {"owner", "manager", "agronomist"} else []
         by_profile: dict[str, list[dict]] = {}
+        evidence_by_profile: dict[str, list[dict]] = {}
+        for evidence in evidence_rows:
+            evidence_by_profile.setdefault(evidence["profile_id"], []).append(evidence_file_record(evidence))
         by_review: dict[str, list[dict]] = {}
         for verification in verifications:
             by_review.setdefault(verification["source_review_id"], []).append(dict(verification))
@@ -868,7 +1114,8 @@ def create_app(database: Path) -> FastAPI:
             review_record = {**dict(review), "verifications": by_review.get(review["id"], [])}
             by_profile.setdefault(review["profile_id"], []).append(review_record)
         return [{**dict(row), "thresholds": json.loads(row["thresholds"]),
-                 "sources": json.loads(row["sources"]), "reviews": by_profile.get(row["id"], [])}
+                 "sources": json.loads(row["sources"]), "reviews": by_profile.get(row["id"], []),
+                 "evidence_files": evidence_by_profile.get(row["id"], [])}
                 for row in rows]
 
     @app.post("/api/organisations/{organisation_id}/climate/nasa-power/daily")
@@ -918,6 +1165,7 @@ def create_app(database: Path) -> FastAPI:
             "thresholds": payload.thresholds.model_dump(),
             "sources": [source.model_dump() for source in payload.sources],
             "reviews": [],
+            "evidence_files": [],
         }
 
     @app.post(
@@ -946,12 +1194,16 @@ def create_app(database: Path) -> FastAPI:
             ).fetchone()
             if exists is None:
                 raise HTTPException(404, "Crop profile not found")
+            require_profile_evidence_file(db, payload.permission_evidence_file_id, organisation_id, profile_id, "permission")
+            require_profile_evidence_file(db, payload.qualification_evidence_file_id, organisation_id, profile_id, "qualification")
             db.execute(
                 """INSERT INTO crop_profile_reviews
                    (id, organisation_id, profile_id, reviewer_account_id, outcome, notes,
-                    permission_evidence_reference, qualification_claim, qualification_evidence_reference, created_at)
+                    permission_evidence_reference, qualification_claim, qualification_evidence_reference,
+                    permission_evidence_file_id, qualification_evidence_file_id, created_at)
                    VALUES (:id, :organisation_id, :profile_id, :reviewer_account_id, :outcome, :notes,
-                           :permission_evidence_reference, :qualification_claim, :qualification_evidence_reference, :created_at)""",
+                           :permission_evidence_reference, :qualification_claim, :qualification_evidence_reference,
+                           :permission_evidence_file_id, :qualification_evidence_file_id, :created_at)""",
                 review,
             )
             reviewer_email = db.execute(
@@ -980,7 +1232,8 @@ def create_app(database: Path) -> FastAPI:
         with connect() as db:
             require_role(db, session["account_id"], organisation_id, {"agronomist"})
             source_review = db.execute(
-                """SELECT reviewer_account_id, qualification_claim, qualification_evidence_reference
+                """SELECT reviewer_account_id, qualification_claim, qualification_evidence_reference,
+                          qualification_evidence_file_id
                    FROM crop_profile_reviews
                    WHERE id = ? AND profile_id = ? AND organisation_id = ?""",
                 (review_id, profile_id, organisation_id),
@@ -997,15 +1250,16 @@ def create_app(database: Path) -> FastAPI:
             ).fetchone()
             if reviewer_role is None or reviewer_role["role"] != "agronomist":
                 raise HTTPException(409, "The reviewer does not hold the organisation agronomist role")
-            if payload.outcome == "verified_by_org_member" and not source_review["qualification_evidence_reference"]:
+            require_profile_evidence_file(db, payload.evidence_file_id, organisation_id, profile_id, "verification")
+            if payload.outcome == "verified_by_org_member" and not (source_review["qualification_evidence_reference"] or source_review["qualification_evidence_file_id"]):
                 raise HTTPException(409, "The source review has no private credential evidence reference")
             verification["reviewer_account_id"] = source_review["reviewer_account_id"]
             db.execute(
                 """INSERT INTO crop_qualification_verifications
                    (id, organisation_id, profile_id, source_review_id, reviewer_account_id,
-                    verifier_account_id, outcome, evidence_reference, notes, created_at)
+                    verifier_account_id, outcome, evidence_reference, evidence_file_id, notes, created_at)
                    VALUES (:id, :organisation_id, :profile_id, :source_review_id, :reviewer_account_id,
-                           :verifier_account_id, :outcome, :evidence_reference, :notes, :created_at)""",
+                           :verifier_account_id, :outcome, :evidence_reference, :evidence_file_id, :notes, :created_at)""",
                 verification,
             )
             verifier_email = db.execute(

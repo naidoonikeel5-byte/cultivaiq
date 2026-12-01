@@ -31,6 +31,7 @@ export type MemoryEntry = {
 
 export type OrganisationMember = {account_id:string;email:string;role:'owner'|'manager'|'agronomist'|'member'};
 export type OrganisationRole = OrganisationMember['role'];
+export type CropEvidenceRecord = {id:string;profile_id:string;category:'permission'|'qualification'|'verification';original_filename:string;size_bytes:number;sha256:string;content_type:'application/pdf';uploader_account_id:string;created_at:string};
 
 async function request<T>(path: string, token: string, init?: RequestInit): Promise<T> {
   if (!baseUrl) throw new Error('Set VITE_API_BASE_URL to connect to the CultivaIQ API.');
@@ -129,6 +130,7 @@ export type CropProfileRecord = {
   created_at: string;
   actor_id: string;
   reviews: CropProfileReviewRecord[];
+  evidence_files: CropEvidenceRecord[];
 };
 
 export type CropProfileReviewRecord = {
@@ -139,6 +141,8 @@ export type CropProfileReviewRecord = {
   permission_evidence_reference: string;
   qualification_claim: string;
   qualification_evidence_reference: string;
+  permission_evidence_file_id?: string|null;
+  qualification_evidence_file_id?: string|null;
   reviewer_account_id: string;
   reviewer_email: string;
   created_at: string;
@@ -147,7 +151,7 @@ export type CropProfileReviewRecord = {
 
 export type CropQualificationVerificationRecord = {
   id:string;source_review_id:string;reviewer_account_id:string;verifier_account_id:string;
-  verifier_email:string;outcome:'verified_by_org_member'|'not_verified';evidence_reference:string;notes:string;created_at:string;
+  verifier_email:string;outcome:'verified_by_org_member'|'not_verified';evidence_reference:string;evidence_file_id?:string|null;notes:string;created_at:string;
 };
 
 export type NasaPowerClimate = {
@@ -183,22 +187,42 @@ export const cultivaApi = {
     return request<CropProfileRecord[]>(`/api/organisations/${encodeURIComponent(organisationId)}/crop-profiles`, token);
   },
 
-  async createCropProfile(token: string, organisationId: string, profile: Omit<CropProfileRecord, 'id'|'created_at'|'actor_id'|'reviews'>): Promise<CropProfileRecord> {
+  async createCropProfile(token: string, organisationId: string, profile: Omit<CropProfileRecord, 'id'|'created_at'|'actor_id'|'reviews'|'evidence_files'>): Promise<CropProfileRecord> {
     return request<CropProfileRecord>(`/api/organisations/${encodeURIComponent(organisationId)}/crop-profiles`, token, {
       method: 'POST', body: JSON.stringify(profile),
     });
   },
 
-  async reviewCropProfile(token:string,organisationId:string,profileId:string,review:{outcome:CropProfileReviewRecord['outcome'];notes:string;permission_evidence_reference:string;qualification_claim:string;qualification_evidence_reference:string}):Promise<CropProfileReviewRecord>{
+  async reviewCropProfile(token:string,organisationId:string,profileId:string,review:{outcome:CropProfileReviewRecord['outcome'];notes:string;permission_evidence_reference:string;qualification_claim:string;qualification_evidence_reference:string;permission_evidence_file_id?:string|null;qualification_evidence_file_id?:string|null}):Promise<CropProfileReviewRecord>{
     return request<CropProfileReviewRecord>(`/api/organisations/${encodeURIComponent(organisationId)}/crop-profiles/${encodeURIComponent(profileId)}/reviews`,token,{
       method:'POST',body:JSON.stringify(review),
     });
   },
 
-  async verifyCropReviewerQualification(token:string,organisationId:string,profileId:string,reviewId:string,verification:{outcome:CropQualificationVerificationRecord['outcome'];evidence_reference:string;notes:string}):Promise<CropQualificationVerificationRecord>{
+  async verifyCropReviewerQualification(token:string,organisationId:string,profileId:string,reviewId:string,verification:{outcome:CropQualificationVerificationRecord['outcome'];evidence_reference:string;evidence_file_id?:string|null;notes:string}):Promise<CropQualificationVerificationRecord>{
     return request<CropQualificationVerificationRecord>(`/api/organisations/${encodeURIComponent(organisationId)}/crop-profiles/${encodeURIComponent(profileId)}/reviews/${encodeURIComponent(reviewId)}/qualification-verifications`,token,{
       method:'POST',body:JSON.stringify(verification),
     });
+  },
+
+  async uploadCropEvidence(token:string,organisationId:string,profileId:string,category:CropEvidenceRecord['category'],file:File):Promise<CropEvidenceRecord>{
+    if(!baseUrl)throw new Error('Set VITE_API_BASE_URL to connect to the CultivaIQ API.');
+    const response=await fetch(`${baseUrl}/api/organisations/${encodeURIComponent(organisationId)}/crop-profiles/${encodeURIComponent(profileId)}/evidence/${category}`,{method:'PUT',headers:{Authorization:`Bearer ${token}`,'Content-Type':'application/pdf','X-File-Name':encodeURIComponent(file.name)},body:file});
+    if(!response.ok){const error=await response.json().catch(()=>({}));throw new Error(error.detail||'Evidence upload failed.');}
+    return response.json();
+  },
+
+  async downloadCropEvidence(token:string,organisationId:string,profileId:string,fileId:string):Promise<Blob>{
+    if(!baseUrl)throw new Error('Set VITE_API_BASE_URL to connect to the CultivaIQ API.');
+    const response=await fetch(`${baseUrl}/api/organisations/${encodeURIComponent(organisationId)}/crop-profiles/${encodeURIComponent(profileId)}/evidence/${encodeURIComponent(fileId)}`,{headers:{Authorization:`Bearer ${token}`}});
+    if(!response.ok)throw new Error('Could not download private evidence.');
+    return response.blob();
+  },
+
+  async deleteCropEvidence(token:string,organisationId:string,profileId:string,fileId:string):Promise<void>{
+    if(!baseUrl)throw new Error('Set VITE_API_BASE_URL to connect to the CultivaIQ API.');
+    const response=await fetch(`${baseUrl}/api/organisations/${encodeURIComponent(organisationId)}/crop-profiles/${encodeURIComponent(profileId)}/evidence/${encodeURIComponent(fileId)}`,{method:'DELETE',headers:{Authorization:`Bearer ${token}`}});
+    if(!response.ok){const error=await response.json().catch(()=>({}));throw new Error(error.detail||'Could not delete private evidence.');}
   },
 
   async listDevices(token: string, organisationId: string): Promise<DeviceRecord[]> {
