@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import urllib.error
 import urllib.request
 from typing import Any
@@ -15,10 +16,24 @@ def assess_farm_question(question: str, readings: list[dict[str, Any]]) -> dict[
         latest_by_zone.setdefault(str(reading["zone"]), reading)
     selected = sorted(
         latest_by_zone.values(),
-        key=lambda item: (item.get("quality") != "suspect", item.get("temperature", 0) >= 30 and item.get("moisture", 100) < 40,
+        key=lambda item: (item.get("quality") == "suspect", item.get("temperature", 0) >= 30 and item.get("moisture", 100) < 40,
                           item.get("humidity", 0) >= 82, item.get("observed_at", "")),
         reverse=True,
     )[:4]
+    normalized = re.sub(r"[^a-z0-9]+", " ", question.lower()).strip()
+    candidates = [item for item in latest_by_zone.values()
+                  if " " + re.sub(r"[^a-z0-9]+", " ", item["zone"].lower()).strip() + " " in " " + normalized + " "]
+    greenhouse = re.search(r"\bgh\s*0*([0-9]+)\b", normalized)
+    if not candidates and greenhouse:
+        candidates = [item for item in latest_by_zone.values()
+                      if (match := re.search(r"\bgh\s*0*([0-9]+)\b", re.sub(r"[^a-z0-9]+", " ", item["zone"].lower())))
+                      and match[1] == greenhouse[1]]
+    if len(candidates) > 1 or (greenhouse and not candidates):
+        return {"answer": "Please name one complete greenhouse and zone from the available readings: " + ", ".join(item["zone"] for item in candidates or latest_by_zone.values()),
+                "mode": "rules", "model": None, "evidence": [], "actions": ["Name the complete greenhouse and zone."],
+                "uncertainty": "No zone-specific assessment has been made.", "provider_disclosure": None}
+    if candidates:
+        selected = candidates
     evidence = [
         f"{item['zone']}: {item['temperature']:.1f}°C, RH {item['humidity']:.0f}%, substrate moisture {item['moisture']:.0f}%, EC {item['ec']:.2f} mS/cm; quality {item['quality']}; observed {item['observed_at']} ({item['source']})."
         for item in selected

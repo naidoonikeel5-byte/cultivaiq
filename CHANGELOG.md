@@ -35,3 +35,8 @@
 - Added a one-click browser demo link to README for investor and buyer viewing.
 - Added tenant-scoped private PDF evidence uploads for FarmDNA reviews and internal qualification checks, with 5 MiB limit, random private filenames, SHA-256 metadata, protected downloads, and deletion only while unlinked.
 - Documented local-only storage and lack of malware scanning/content validation; added API and UI coverage for evidence attachments.
+
+## 2026-12-02 — FarmBrain zone selection
+- Exact zone names now select matching evidence in both browser and API answers.
+- Ambiguous or unknown greenhouse requests ask for clarification rather than selecting a different zone.
+- Corrected API prioritisation so suspect readings receive verification attention first.

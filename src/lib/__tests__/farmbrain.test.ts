@@ -24,3 +24,11 @@ describe('FarmBrain local assistant', () => {
     expect(reply.evidence).toEqual([]);
   });
 });
+
+it('keeps South evidence separate from North and clarifies ambiguous greenhouses', () => {
+  const reply = answerFarmBrainLocally('Check GH-01 South', initialReadings, demoCases);
+  expect(reply.evidence[0]).toContain('South');
+  expect(reply.evidence.join(' ')).not.toContain('North');
+  expect(answerFarmBrainLocally('Check GH-01', initialReadings, demoCases).evidence).toEqual([]);
+  expect(answerFarmBrainLocally('Check GH-99', initialReadings, demoCases).evidence).toEqual([]);
+});
